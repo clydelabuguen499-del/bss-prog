@@ -1,5 +1,5 @@
 -- ==========================================
--- BSS MACRO-BLUE PROGRESSION — SPEED-OPTIMIZED + AUTO-SPRINKLERS FINAL (v43)
+-- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE SIMULATED & LOCKED FINAL (v47)
 -- 1. ZERO ClaimHive! Hinihintay lang si Atlas (respects your Atlas Autoexecute START_DELAY)
 -- 2. Fixed Basic Egg Buying:
 --    - Reads BSS ReplicatedStorage shop/package modules directly (zero guessing!)
@@ -45,6 +45,10 @@
 -- 39. Deep Audit Fixes (v41): Fixed hasOwnedItem() missing planted Planters in stats.PlanterData, fixed TIERS side-grade bug (Honey/Fire Mask no longer falsely skips Bubble Mask!), auto-reset EggShopState.dynamicCost when bee count changes, & batched Stage-C RJ verification so cloud phones never freeze!
 -- 40. Complete Full-Script Bug Sweep (v42): Fixed ALL 4 Lua ipairs() nil-hole bugs (hasOwnedItem, getEquippedRankInSlot, isExcludedFolder, scanAtlasLiveTables), fixed getCoreStats() returning stale high Honey after purchases, fixed BlenderState Playtime key (Totals.Playtime/Playtime/PlayTime + wall-clock fallback), fixed Blender sub-recipe crafting blowing Honey when raw bottleneck (Coconut/SoftWax) = 0, fixed presentBees trailing space bug ('Tabby Bee' vs 'Tabby'), fixed non-craftable planter/mid-game gear deadlock in Blender, added auto-buy missing RoyalJelly for Elite Blue/Red Guard, added early-exit on 'Not enough' in buyItem, hardened accountNeverHadGiftedBasic() against multi-bucket false returns, & removed all 4 dead locals!
 -- 41. Speed & Sprinklers Overhaul (v43): Added parallel auto-buy for ALL 5 Sprinklers (Basic -> Supreme Saturator) with badge-fail backoff, unblocked Beekeeper's Mask & Elite Blue/Red Guard via nonBlockingOnMats (ZERO MoonCharm/Stinger/Glitter deadlocks!), moved Porcelain Dipper earlier to 30 Bees & Porcelain Port-O-Hive to 33 Bees, & stopped Red/Blue Clay Planters from draining Honey/RJ before Porcelain Port-O-Hive!
+-- 42. Full Fact-Check & Logic Audit (v44): Fixed Hydroponic Planter SoftWax (75 -> 500), fixed Blueberry & MagicBean reserves starving Blue Port-O-Hive/Beekeeper's/Bubble Mask, fixed buyItem 'ace' substring false-match, added ITEM_KEY_ALIASES for Vials/Diamond/SpiritPetal/plurals, added Supreme Saturator alias + full Sprinkler remote & Honey-drop verification, guarded nonBlockingOnMats RJ drain when non-craftable mats missing + direct-RJ cooldown, & added early-exit in buyEventBeeEgg!
+-- 43. Second Deep Fact-Check (v45): Fixed Hydroponic Planter Honey cost (75B -> 750B!), fixed mid-game Blender bleeding into Petal Belt/Coconut Canister at 35 Bees via exact blendMinBees/needBubbleMask gates, added dynamic protectedMats anti-cannibalization reserves (StarJelly/TropicalDrink/PurplePotion/HardWax can NEVER eat Glitter/Oil/Enzymes/Extracts/Glue needed by earlier unowned gear!), & fixed MagicBean reserve (10 until Diamond Mask) so Pesticide Planter never starves Cobalt/Diamond Glitter!
+-- 44. Third Adversarial Fact-Check & Simulation (v46): Fixed cumulativeProtected leaking locked 50-Bee endgame mats (Tide Popper 1500 BlueExt / Coconut Belt 200 HardWax) into 35-Bee Planters, fixed Bubble Mask free-RJ pre-craft being skipped whenever Clay Planters lacked Strawberries, fixed inflated BASIC_EGG_COSTS_BY_BEES (5-24 bees were 2x-4x too high -> slowed fresh bots!), & tightened Sprinkler Honey-delta (0.75) + Planter purchase payloads!
+-- 45. Exhaustive End-to-End 0->50 Bees Simulation Audit (v47): Fixed Beekeeper's Mask spending 80M RJ when Glitter is uncraftable before Porcelain Hive, added Amount=1 to introspected ItemPackageEvent payloads, added 90s auto-expiry on EggShopState.dynamicCost against transient lag, completed ITEM_KEY_ALIASES for SoftWax & all 13 Blender mats, fixed ActivateButton visibility check in handleFirstEggConvertStuck, & removed dead AutoBuyRJ.buildTemplates()!
 -- I-set ang "prog": false at "progblender": false sa Atlas JSON
 -- ==========================================
 local CONFIG = {
@@ -175,28 +179,38 @@ local PROGRESSION = {
 
     -- [PAGE 4: 40 - 45 BEES (DIAMOND MASK -> PETAL BELT -> COCO)]
     { phase = "mid",   type = "item", name = "Diamond Mask",     cat = "Accessory", slot = "Hat",        cost = 5000000000,
+      blendMinBees = 38, blendNeedBubbleMask = true,
       mats = { BlueExtract = 250, Oil = 150, Glitter = 100, Diamond = 5, ComfortingVial = 1 } },
     { phase = "mid",   type = "item", name = "Petal Belt",       cat = "Accessory", slot = "Belt",       cost = 15000000000,
+      blendMinBees = 38, blendNeedBubbleMask = true,
       mats = { SpiritPetal = 1, Glue = 100, Glitter = 50, StarJelly = 25 } },
     { phase = "mid",   type = "bees", target = 45 },
     { phase = "mid",   type = "item", name = "Crimson Guard",    cat = "Accessory", slot = "RightGuard", cost = 200000000,
+      blendMinBees = 40, blendNeedBubbleMask = true,
       mats = { RedExtract = 100, Oil = 50, Glitter = 25, Stinger = 100 } },
     { phase = "mid",   type = "item", name = "Coconut Canister", cat = "Container", slot = "Container",  cost = 25000000000,
+      blendMinBees = 40, blendNeedBubbleMask = true,
       mats = { TropicalDrink = 150, RedExtract = 150, BlueExtract = 150, Coconut = 250 } },
     { phase = "mid",   type = "item", name = "Coconut Clogs",    cat = "Accessory", slot = "Boots",      cost = 10000000000,
+      blendMinBees = 40, blendNeedBubbleMask = true,
       mats = { TropicalDrink = 50, Glue = 100, Oil = 100, Coconut = 150 } },
     { phase = "mid",   type = "item", name = "Petal Wand",       cat = "Collector", slot = "Collector",  cost = 1500000000,
+      blendMinBees = 40, blendNeedBubbleMask = true,
       mats = { SpiritPetal = 1, Enzymes = 75, Glitter = 25, StarJelly = 10 } },
 
     -- [PAGE 5: 50 BEES + MACRO OVER 18H BLUE ENDGAME]
     { phase = "late",  type = "bees", target = 50 },
     { phase = "late",  type = "item", name = "Tide Popper",        cat = "Collector", slot = "Collector", cost = 2500000000000,
+      blendMinBees = 48, blendNeedBubbleMask = true,
       mats = { BlueExtract = 1500, Stinger = 150, TropicalDrink = 150, SwirledWax = 75, SuperSmoothie = 50 } },
-    { phase = "late",  type = "item", name = "Hydroponic Planter", cat = "Planter",   cost = 75000000000,
-      mats = { BlueExtract = 750, MagicBean = 75, SoftWax = 75, CausticWax = 25, SuperSmoothie = 25 } },
+    { phase = "late",  type = "item", name = "Hydroponic Planter", cat = "Planter",   cost = 750000000000,
+      blendMinBees = 48, blendNeedBubbleMask = true,
+      mats = { BlueExtract = 750, MagicBean = 75, SoftWax = 500, CausticWax = 25, SuperSmoothie = 25 } },
     { phase = "late",  type = "item", name = "Petal Planter",      cat = "Planter",   cost = 5000000000000,
+      blendMinBees = 48, blendNeedBubbleMask = true,
       mats = { MagicBean = 100, Glitter = 100, SoftWax = 250, SwirledWax = 50, SuperSmoothie = 25 } },
     { phase = "late",  type = "item", name = "Coconut Belt",       cat = "Accessory", slot = "Belt",      cost = 7500000000000,
+      blendMinBees = 48, blendNeedBubbleMask = true,
       mats = { TropicalDrink = 500, PurplePotion = 200, HardWax = 200, Turpentine = 3, RefreshingVial = 3 } },
 }
 
@@ -266,6 +280,7 @@ local TIERS = {
         ["Golden Gushers"] = 3,
         ["Diamond Drenchers"] = 4,
         ["The Supreme Saturator"] = 5,
+        ["Supreme Saturator"] = 5,
     },
 }
 
@@ -319,8 +334,8 @@ local BLENDER_SHORT = {
 }
 
 local env = (getgenv and getgenv()) or _G
-if env.BSS_MACRO_BLUE_PROG_V43_FINAL then return end
-env.BSS_MACRO_BLUE_PROG_V43_FINAL = true
+if env.BSS_MACRO_BLUE_PROG_V47_FINAL then return end
+env.BSS_MACRO_BLUE_PROG_V47_FINAL = true
 
 repeat task.wait(1) until game:IsLoaded()
 
@@ -456,11 +471,12 @@ local AutoBuyRJ = {
     cachedModelName    = savedState.rjModelName,
 }
 local EggShopState = {
-    dynamicCost     = 0,
-    dynamicCostBees = -1,
-    failCount       = 0,
-    lastRJDiag      = "",
-    lastRJTime      = 0,
+    dynamicCost      = 0,
+    dynamicCostBees  = -1,
+    dynamicCostSetAt = 0,
+    failCount        = 0,
+    lastRJDiag       = "",
+    lastRJTime       = 0,
 }
 local invalidEmptyCells = {} -- ["x,y"] = expireTime (guards against locked cells)
 local lastItemDiag = {} -- [itemName] = short server reply
@@ -995,7 +1011,7 @@ local function introspectBSSForBasicEgg()
         if not seenItemPayloads[key] then
             seenItemPayloads[key] = true
             discoveredItemPayloads[name] = discoveredItemPayloads[name] or {}
-            table.insert(discoveredItemPayloads[name], { Mute = true, Category = cat, Type = typ })
+            table.insert(discoveredItemPayloads[name], { Category = cat, Type = typ, Amount = 1 })
         end
     end
 
@@ -1515,7 +1531,7 @@ local function dumpSlotDebugOnce(lastReply, lastBtn, targetObj)
     slotDebugDumped = true
     pcall(function()
         local lines = {
-            "=== CUSTOM_PROG v43 HIVE SLOT DEBUG ===",
+            "=== CUSTOM_PROG v47 HIVE SLOT DEBUG ===",
             "LastRemoteReply: " .. tostring(lastReply),
             "LastActivateBtn: " .. tostring(lastBtn),
             "DiscoveredSlotPayloads: " .. tostring(#discoveredSlotPayloads),
@@ -1540,7 +1556,7 @@ local function dumpEggDebugOnce(lastReply, lastBtn)
     debugDumped = true
     pcall(function()
         local lines = {
-            "=== CUSTOM_PROG v43 DEBUG ===",
+            "=== CUSTOM_PROG v47 DEBUG ===",
             "LastRemoteReply: " .. tostring(lastReply),
             "LastActivateBtn: " .. tostring(lastBtn),
             "DiscoveredPayloads: " .. tostring(#discoveredEggPayloads),
@@ -2054,7 +2070,7 @@ local function dumpRJDebugOnce(stats, x, y, cell, reason, hatchEvent)
     rjDebugDumped = true
     pcall(function()
         local lines = {
-            "=== CUSTOM_PROG v43 RJ DEBUG ===",
+            "=== CUSTOM_PROG v47 RJ DEBUG ===",
             "Reason: " .. tostring(reason or "UnverifiedGifted"),
             "Cell: (" .. tostring(x) .. "," .. tostring(y) .. ") Name=" .. tostring(cell and cell.Name or "nil"),
             "HatchEvent: " .. tostring(hatchEvent and (hatchEvent.Name .. " [" .. hatchEvent.ClassName .. "]") or "nil"),
@@ -2351,6 +2367,8 @@ local function hasOwnedItem(stats, itemName, cat, slot)
     if type(stats) ~= "table" then return false end
 
     local noSpace = string.gsub(itemName, "%s+", "")
+    local altName = (itemName == "The Supreme Saturator") and "Supreme Saturator" or nil
+    local altNoSpace = altName and string.gsub(altName, "%s+", "") or nil
 
     -- 1. Direct stats fields (including Parachute / Glider / Sprinkler!)
     if stats.Collector == itemName or stats.EquippedCollector == itemName
@@ -2408,8 +2426,12 @@ local function hasOwnedItem(stats, itemName, cat, slot)
         end
     end
 
-    -- 5. Safe deep scan of RetrievePlayerStats() (catches Glider/Parachute/Mountain Top gear under ANY key!)
+    -- 5. Safe deep scan of RetrievePlayerStats() (catches Glider/Parachute/Sprinkler/Mountain Top gear under ANY key!)
     if deepStatsHasOwned(stats, itemName, noSpace, cat == "Planter" or slot == "Sprinkler") then
+        markOwned(itemName)
+        return true
+    end
+    if altName and deepStatsHasOwned(stats, altName, altNoSpace, true) then
         markOwned(itemName)
         return true
     end
@@ -2417,14 +2439,63 @@ local function hasOwnedItem(stats, itemName, cat, slot)
     return false
 end
 
+local ITEM_KEY_ALIASES = {
+    Diamond        = { "Diamond", "DiamondEgg" },
+    ComfortingVial = { "ComfortingVial", "ComfortingNectarVial", "Comforting Vial" },
+    RefreshingVial = { "RefreshingVial", "RefreshingNectarVial", "Refreshing Vial" },
+    SpiritPetal    = { "SpiritPetal", "SpiritPetals", "Spirit Petal" },
+    RoyalJelly     = { "RoyalJelly", "Royal Jelly" },
+    Gumdrops       = { "Gumdrops", "Gumdrop" },
+    Enzymes        = { "Enzymes", "Enzyme" },
+    Stinger        = { "Stinger", "Stingers" },
+    Blueberry      = { "Blueberry", "Blueberries" },
+    Strawberry     = { "Strawberry", "Strawberries" },
+    SunflowerSeed  = { "SunflowerSeed", "SunflowerSeeds" },
+    Pineapple      = { "Pineapple", "Pineapples" },
+    Coconut        = { "Coconut", "Coconuts" },
+    MoonCharm      = { "MoonCharm", "MoonCharms" },
+    MagicBean      = { "MagicBean", "MagicBeans" },
+    Bitterberry    = { "Bitterberry", "Bitterberries" },
+    Neonberry      = { "Neonberry", "Neonberries" },
+    Turpentine     = { "Turpentine", "Turpentines" },
+    SoftWax        = { "SoftWax", "Soft Wax" },
+    HardWax        = { "HardWax", "Hard Wax" },
+    SwirledWax     = { "SwirledWax", "Swirled Wax" },
+    CausticWax     = { "CausticWax", "Caustic Wax" },
+    BlueExtract    = { "BlueExtract", "Blue Extract" },
+    RedExtract     = { "RedExtract", "Red Extract" },
+    TropicalDrink  = { "TropicalDrink", "Tropical Drink" },
+    StarJelly      = { "StarJelly", "Star Jelly" },
+    PurplePotion   = { "PurplePotion", "Purple Potion" },
+    SuperSmoothie  = { "SuperSmoothie", "Super Smoothie" },
+    Oil            = { "Oil", "Oils" },
+    Glue           = { "Glue", "Glues" },
+    Glitter        = { "Glitter", "Glitters" },
+}
+
 local function getItemCount(eggs, name)
     if type(eggs) ~= "table" or not name then return 0 end
     local v = tonumber(eggs[name])
     if v then return v end
+    local aliases = ITEM_KEY_ALIASES[name]
+    if aliases then
+        for _, ak in ipairs(aliases) do
+            local av = tonumber(eggs[ak])
+            if av then return av end
+        end
+    end
     local target = normStr(name)
     for k, val in pairs(eggs) do
-        if normStr(k) == target then
+        local nk = normStr(k)
+        if nk == target then
             return tonumber(val) or 0
+        end
+        if aliases then
+            for _, ak in ipairs(aliases) do
+                if nk == normStr(ak) then
+                    return tonumber(val) or 0
+                end
+            end
         end
     end
     return 0
@@ -2440,44 +2511,52 @@ end
 -- ==========================================
 -- AUTO-BLENDER (NO SOFTWAX, ANTI-OVERCRAFT)
 -- ==========================================
-local function getReserve(stats, ing)
+local function getReserve(stats, ing, protectedMats)
+    local baseRes = 0
     if ing == "Blueberry" then
-        return hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") and 100 or 550
+        if hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") then baseRes = 100
+        elseif not hasOwnedItem(stats, "Beekeeper's Boots", "Accessory", "Boots") then baseRes = 50
+        else baseRes = 500 end
     elseif ing == "Gumdrops" then
-        return hasOwnedItem(stats, "Candy Planter", "Planter") and 50 or 260
+        baseRes = hasOwnedItem(stats, "Candy Planter", "Planter") and 50 or 260
     elseif ing == "Coconut" then
-        if not hasOwnedItem(stats, "Coconut Canister", "Container", "Container") then return 260 end
-        if not hasOwnedItem(stats, "Coconut Clogs", "Accessory", "Boots") then return 160 end
-        return 50
+        if not hasOwnedItem(stats, "Coconut Canister", "Container", "Container") then baseRes = 260
+        elseif not hasOwnedItem(stats, "Coconut Clogs", "Accessory", "Boots") then baseRes = 160
+        else baseRes = 50 end
     elseif ing == "SoftWax" then
         local needClayOrTacky = (not hasOwnedItem(stats, "Red Clay Planter", "Planter"))
             or (not hasOwnedItem(stats, "Blue Clay Planter", "Planter"))
             or (not hasOwnedItem(stats, "Tacky Planter", "Planter"))
-        return needClayOrTacky and 25 or 0
+        baseRes = needClayOrTacky and 25 or 0
     elseif ing == "MagicBean" then
-        return hasOwnedItem(stats, "Pesticide Planter", "Planter") and 10 or 25
+        -- 5 before Bubble Mask, 10 before Diamond Mask (protects Clay/Tacky without starving Cobalt/Diamond Glitter!), 25 after Diamond Mask until Pesticide Planter!
+        if not hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") then baseRes = 5
+        elseif not hasOwnedItem(stats, "Diamond Mask", "Accessory", "Hat") then baseRes = 10
+        else baseRes = hasOwnedItem(stats, "Pesticide Planter", "Planter") and 10 or 25 end
     elseif ing == "MoonCharm" then
-        return hasOwnedItem(stats, "Elite Blue Guard", "Accessory", "LeftGuard") and 0 or 15
+        baseRes = hasOwnedItem(stats, "Elite Blue Guard", "Accessory", "LeftGuard") and 0 or 15
     elseif ing == "Strawberry" or ing == "SunflowerSeed" or ing == "Pineapple" then
-        return 50
+        baseRes = 50
     elseif ing == "RoyalJelly" then
-        if CONFIG.AUTO_BUY_RJ_FOR_BLENDER then return 0 end
-        return hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") and 50 or 15
+        if CONFIG.AUTO_BUY_RJ_FOR_BLENDER then baseRes = 0
+        else baseRes = hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") and 50 or 15 end
     elseif ing == "Bitterberry" then
-        return 25
+        baseRes = 25
     elseif ing == "Neonberry" then
-        return hasOwnedItem(stats, "Pesticide Planter", "Planter") and 10 or 25
+        baseRes = hasOwnedItem(stats, "Pesticide Planter", "Planter") and 10 or 25
     end
-    return 0
+    -- Dynamic anti-cannibalization: NEVER let composite recipes (StarJelly/TropicalDrink/PurplePotion/HardWax) eat crafted mats needed by earlier unowned gear!
+    local dynRes = (type(protectedMats) == "table" and tonumber(protectedMats[ing])) or 0
+    return math.max(baseRes, dynRes)
 end
 
-local function maxCraftable(stats, eggs, recipeName)
+local function maxCraftable(stats, eggs, recipeName, protectedMats)
     local req = RECIPES[recipeName]
     if not req then return 0 end
     local maxAmt = math.huge
     for ing, perUnit in pairs(req) do
         local owned = getItemCount(eggs, ing)
-        local reserve = getReserve(stats, ing)
+        local reserve = getReserve(stats, ing, protectedMats)
         local usable = math.max(0, owned - reserve)
         local canMake = math.floor(usable / perUnit)
         if canMake < maxAmt then maxAmt = canMake end
@@ -2486,14 +2565,14 @@ local function maxCraftable(stats, eggs, recipeName)
 end
 
 -- Caps sub-recipe crafting by NON-CRAFTABLE raw bottlenecks (e.g. won't waste 3B Honey on Enzymes for Tropical Drink if usable Coconuts = 0!)
-local function maxUnitsByNonCraftableRaw(stats, eggs, recipeName)
+local function maxUnitsByNonCraftableRaw(stats, eggs, recipeName, protectedMats)
     local req = RECIPES[recipeName]
     if not req then return 0 end
     local maxAmt = math.huge
     for ing, perUnit in pairs(req) do
         if (not RECIPES[ing]) and ing ~= "RoyalJelly" then
             local owned = getItemCount(eggs, ing)
-            local reserve = getReserve(stats, ing)
+            local reserve = getReserve(stats, ing, protectedMats)
             local usable = math.max(0, owned - reserve)
             local canMake = math.floor(usable / perUnit)
             if canMake < maxAmt then maxAmt = canMake end
@@ -2502,17 +2581,17 @@ local function maxUnitsByNonCraftableRaw(stats, eggs, recipeName)
     return (maxAmt == math.huge) and CONFIG.BLENDER_MAX_BATCH or maxAmt
 end
 
-local function pickRecipeToCraft(stats, eggs, targetMat, neededAmt, depth)
+local function pickRecipeToCraft(stats, eggs, targetMat, neededAmt, depth, protectedMats)
     depth = depth or 0
     if depth > 3 or neededAmt <= 0 or not RECIPES[targetMat] then return nil, 0 end
 
-    local canNow = maxCraftable(stats, eggs, targetMat)
+    local canNow = maxCraftable(stats, eggs, targetMat, protectedMats)
     if canNow > 0 then
         local batch = math.min(neededAmt, canNow, CONFIG.BLENDER_MAX_BATCH)
         return targetMat, batch
     end
 
-    local rawCap = math.min(neededAmt, CONFIG.BLENDER_MAX_BATCH, maxUnitsByNonCraftableRaw(stats, eggs, targetMat))
+    local rawCap = math.min(neededAmt, CONFIG.BLENDER_MAX_BATCH, maxUnitsByNonCraftableRaw(stats, eggs, targetMat, protectedMats))
     if rawCap <= 0 then return nil, 0 end
 
     local subKeys = {}
@@ -2524,9 +2603,10 @@ local function pickRecipeToCraft(stats, eggs, targetMat, neededAmt, depth)
     for _, ing in ipairs(subKeys) do
         local perUnit = RECIPES[targetMat][ing]
         local owned = getItemCount(eggs, ing)
-        local reqTotal = perUnit * rawCap
+        local subReserve = getReserve(stats, ing, protectedMats)
+        local reqTotal = subReserve + (perUnit * rawCap)
         if owned < reqTotal then
-            local subName, subAmt = pickRecipeToCraft(stats, eggs, ing, reqTotal - owned, depth + 1)
+            local subName, subAmt = pickRecipeToCraft(stats, eggs, ing, reqTotal - owned, depth + 1, protectedMats)
             if subName and subAmt > 0 then
                 return subName, subAmt
             end
@@ -2656,26 +2736,27 @@ local function runAutoBlender(blenderEvent, itemEvent, toyEvent, statsEvent, sta
     for _, need in ipairs(matNeeds) do
         local missing = need.target - getItemCount(eggs, need.mat)
         if missing > 0 then
+            local prot = need.protectedMats
             -- Step 1: If we can ALREADY craft at least 1 unit with current RJ, check if we want to top up to full affordable batch first, or just craft!
-            local recipeKey, qty = pickRecipeToCraft(stats, eggs, need.mat, missing, 0)
+            local recipeKey, qty = pickRecipeToCraft(stats, eggs, need.mat, missing, 0, prot)
 
             -- Step 2: If AUTO_BUY_RJ_FOR_BLENDER is on & this mat is an active progression/planter mat (not background pre-craft),
             -- compute the EXACT RJ deficit for the craftable batch and buy ONLY that exact amount, then place the order IMMEDIATELY!
             if CONFIG.AUTO_BUY_RJ_FOR_BLENDER and need.allowBuyRJ and AutoBuyRJ.planAndBuyExact then
-                local planRecipe, planUnits, rjToBuy = AutoBuyRJ.planForNeed(stats, eggs, need.mat, missing, filledBees, honey)
+                local planRecipe, planUnits, rjToBuy = AutoBuyRJ.planForNeed(stats, eggs, need.mat, missing, filledBees, honey, prot)
                 if planRecipe and planUnits > 0 and rjToBuy > 0 then
                     local boughtOK, freshStats = AutoBuyRJ.buyExactAmount(rjToBuy, itemEvent, toyEvent, statsEvent, filledBees, honey)
                     if boughtOK and type(freshStats) == "table" then
                         stats = freshStats
                         eggs = freshStats.Eggs or eggs
                         -- Craft the EXACT planned recipe we just bought RJ for (100% deterministic -> 0 leftover RJ!)
-                        local finalCan = maxCraftable(stats, eggs, planRecipe)
+                        local finalCan = maxCraftable(stats, eggs, planRecipe, prot)
                         local finalQty = math.min(planUnits, finalCan, CONFIG.BLENDER_MAX_BATCH)
                         if finalQty > 0 then
                             placeBlenderOrder(blenderEvent, statsEvent, planRecipe, finalQty)
                             return
                         end
-                        local fallbackRecipe, fallbackQty = pickRecipeToCraft(stats, eggs, need.mat, missing, 0)
+                        local fallbackRecipe, fallbackQty = pickRecipeToCraft(stats, eggs, need.mat, missing, 0, prot)
                         if fallbackRecipe and fallbackQty > 0 then
                             placeBlenderOrder(blenderEvent, statsEvent, fallbackRecipe, fallbackQty)
                             return
@@ -2704,12 +2785,13 @@ local function replyMeansAlreadyOwned(res)
         or (string.find(lr, "you have", 1, true) ~= nil)
 end
 
-local function buyItem(itemEvent, statsEvent, itemName, cat, slot)
+local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
     local now = os.time()
     if (itemFailCooldown[itemName] or 0) > now then
         return false
     end
 
+    local beforeHoney = getCoreStats(nil)
     local noSpace = string.gsub(itemName, "%s+", "")
     local attempts = {}
 
@@ -2728,12 +2810,18 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot)
         table.insert(attempts, { Mute = true, Category = "Glider",    Type = itemName })
         table.insert(attempts, { Mute = true, Category = "Accessory", Type = noSpace })
     elseif slot == "Sprinkler" then
-        table.insert(attempts, { Category = "Accessory", Type = itemName, Amount = 1 })
-        table.insert(attempts, { Category = "Sprinkler", Type = itemName, Amount = 1 })
+        table.insert(attempts, { Category = "Accessory",  Type = itemName, Amount = 1 })
+        table.insert(attempts, { Category = "Sprinkler",  Type = itemName, Amount = 1 })
+        table.insert(attempts, { Category = "Sprinkler",  Type = noSpace,  Amount = 1 })
+        table.insert(attempts, { Category = "Accessory",  Type = noSpace,  Amount = 1 })
         table.insert(attempts, { Category = "Sprinklers", Type = itemName, Amount = 1 })
-        table.insert(attempts, { Category = "Eggs",      Type = itemName, Amount = 1 })
-        table.insert(attempts, { Category = "Eggs",      Type = noSpace,  Amount = 1 })
+        table.insert(attempts, { Category = "Tool",       Type = itemName, Amount = 1 })
+        table.insert(attempts, { Category = "Eggs",       Type = noSpace,  Amount = 1 })
         table.insert(attempts, { Mute = true, Category = "Accessory", Type = itemName })
+        if itemName == "The Supreme Saturator" then
+            table.insert(attempts, { Category = "Accessory", Type = "Supreme Saturator", Amount = 1 })
+            table.insert(attempts, { Category = "Sprinkler", Type = "Supreme Saturator", Amount = 1 })
+        end
     elseif cat == "Container" then
         table.insert(attempts, { Category = "Accessory", Type = itemName, Amount = 1 })
         table.insert(attempts, { Category = "Backpack",  Type = itemName, Amount = 1 })
@@ -2742,7 +2830,9 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot)
     elseif cat == "Planter" then
         table.insert(attempts, { Category = "Planter",   Type = itemName, Amount = 1 })
         table.insert(attempts, { Category = "Planter",   Type = noSpace,  Amount = 1 })
+        table.insert(attempts, { Category = "Planters",  Type = itemName, Amount = 1 })
         table.insert(attempts, { Category = "Eggs",      Type = noSpace,  Amount = 1 })
+        table.insert(attempts, { Category = "Eggs",      Type = itemName, Amount = 1 })
         table.insert(attempts, { Category = "Accessory", Type = itemName, Amount = 1 })
         table.insert(attempts, { Mute = true, Category = "Planter",   Type = itemName })
     elseif cat == "Collector" then
@@ -2772,7 +2862,8 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot)
                 return true
             end
             local lres = string.lower(lastReply)
-            if string.find(lres, "badge", 1, true) or string.find(lres, "grandmaster", 1, true) or string.find(lres, "master", 1, true) or string.find(lres, "ace", 1, true) then
+            if string.find(lres, "badge", 1, true) or string.find(lres, "grandmaster", 1, true)
+                or string.find(lres, "master badge", 1, true) or string.find(lres, "ace badge", 1, true) then
                 badgeLocked = true
                 break
             end
@@ -2786,6 +2877,16 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot)
             itemFailCooldown[itemName] = nil
             lastItemDiag[itemName] = nil
             return true
+        end
+        -- Backup Honey-delta confirmation for Sprinklers in case BSS stores them under an unmapped key
+        if slot == "Sprinkler" and expectedCost and expectedCost >= 1000000 and beforeHoney >= expectedCost then
+            local afterHoney = getCoreStats(ok and fresh or nil)
+            if (beforeHoney - afterHoney) >= (expectedCost * 0.75) then
+                markOwned(itemName)
+                itemFailCooldown[itemName] = nil
+                lastItemDiag[itemName] = nil
+                return true
+            end
         end
     end
 
@@ -3283,7 +3384,7 @@ function MTopShopUI.dumpShopGuiTree(shopFrame, tag, buyBtn)
     if slotDebugDumped or not writefile then return end
     slotDebugDumped = true
     pcall(function()
-        local lines = { "=== CUSTOM_PROG v43 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
+        local lines = { "=== CUSTOM_PROG v47 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
         local getUpv = (debug and debug.getupvalues) or getupvalues
         local getCon = (debug and debug.getconstants) or getconstants
         if buyBtn then
@@ -4037,14 +4138,14 @@ function AutoBuyRJ.getRJCount(eggs)
     return math.max(getItemCount(eggs, "RoyalJelly"), getItemCount(eggs, "Royal Jelly"))
 end
 
-function AutoBuyRJ.maxCraftableIgnoringRJ(stats, eggs, recipeName)
+function AutoBuyRJ.maxCraftableIgnoringRJ(stats, eggs, recipeName, protectedMats)
     local req = RECIPES[recipeName]
     if not req then return 0 end
     local maxAmt = math.huge
     for ing, perUnit in pairs(req) do
         if ing ~= "RoyalJelly" then
             local owned = getItemCount(eggs, ing)
-            local reserve = getReserve(stats, ing)
+            local reserve = getReserve(stats, ing, protectedMats)
             local usable = math.max(0, owned - reserve)
             local canMake = math.floor(usable / perUnit)
             if canMake < maxAmt then maxAmt = canMake end
@@ -4053,17 +4154,17 @@ function AutoBuyRJ.maxCraftableIgnoringRJ(stats, eggs, recipeName)
     return (maxAmt == math.huge) and 0 or maxAmt
 end
 
-function AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, neededAmt, depth)
+function AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, neededAmt, depth, protectedMats)
     depth = depth or 0
     if depth > 3 or neededAmt <= 0 or not RECIPES[targetMat] then return nil, 0 end
 
-    local canNonRJ = AutoBuyRJ.maxCraftableIgnoringRJ(stats, eggs, targetMat)
+    local canNonRJ = AutoBuyRJ.maxCraftableIgnoringRJ(stats, eggs, targetMat, protectedMats)
     if canNonRJ > 0 then
         local batch = math.min(neededAmt, canNonRJ, CONFIG.BLENDER_MAX_BATCH)
         return targetMat, batch
     end
 
-    local rawCap = math.min(neededAmt, CONFIG.BLENDER_MAX_BATCH, maxUnitsByNonCraftableRaw(stats, eggs, targetMat))
+    local rawCap = math.min(neededAmt, CONFIG.BLENDER_MAX_BATCH, maxUnitsByNonCraftableRaw(stats, eggs, targetMat, protectedMats))
     if rawCap <= 0 then return nil, 0 end
 
     local subKeys = {}
@@ -4075,9 +4176,10 @@ function AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, neededAmt, depth
     for _, ing in ipairs(subKeys) do
         local perUnit = RECIPES[targetMat][ing]
         local owned = getItemCount(eggs, ing)
-        local reqTotal = perUnit * rawCap
+        local subReserve = getReserve(stats, ing, protectedMats)
+        local reqTotal = subReserve + (perUnit * rawCap)
         if owned < reqTotal then
-            local subName, subAmt = AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, ing, reqTotal - owned, depth + 1)
+            local subName, subAmt = AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, ing, reqTotal - owned, depth + 1, protectedMats)
             if subName and subAmt > 0 then
                 return subName, subAmt
             end
@@ -4087,13 +4189,13 @@ function AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, neededAmt, depth
 end
 
 -- Returns: recipeKey, unitsToCraft, exactRJToBuy (0 if no buy needed or cannot afford a full craftable unit!)
-function AutoBuyRJ.planForNeed(stats, eggs, targetMat, missingAmt, filledBees, honey)
+function AutoBuyRJ.planForNeed(stats, eggs, targetMat, missingAmt, filledBees, honey, protectedMats)
     if not CONFIG.AUTO_BUY_RJ_FOR_BLENDER then return nil, 0, 0 end
     if (filledBees or 0) < 15 then return nil, 0, 0 end
     local unitCost = CONFIG.RJ_UNIT_COST or 1000000
     if (honey or 0) < unitCost then return nil, 0, 0 end
 
-    local recipeKey, maxBatch = AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, missingAmt, 0)
+    local recipeKey, maxBatch = AutoBuyRJ.pickRecipeIgnoringRJ(stats, eggs, targetMat, missingAmt, 0, protectedMats)
     if not (recipeKey and maxBatch > 0) then return nil, 0, 0 end
 
     local req = RECIPES[recipeKey]
@@ -4121,31 +4223,6 @@ function AutoBuyRJ.planForNeed(stats, eggs, targetMat, missingAmt, filledBees, h
     return nil, 0, 0
 end
 
-function AutoBuyRJ.buildTemplates()
-    if AutoBuyRJ.workingTemplate then return { AutoBuyRJ.workingTemplate } end
-    local list = {}
-    local seen = {}
-    local function addT(cat, typ)
-        local key = tostring(cat) .. "|" .. tostring(typ)
-        if not seen[key] then
-            seen[key] = true
-            table.insert(list, { Category = cat, Type = typ })
-        end
-    end
-    for _, p in ipairs(AutoBuyRJ.discoveredPayloads) do
-        addT(p.Category, p.Type)
-    end
-    addT("Eggs", "RoyalJelly")
-    addT("Eggs", "Royal Jelly")
-    addT("RoyalJelly", "RoyalJelly")
-    addT("RoyalJelly", "Royal Jelly")
-    addT("Royal Jelly", "Royal Jelly")
-    addT("Shop", "RoyalJelly")
-    addT("Shop", "Royal Jelly")
-    addT("Dispenser", "RoyalJelly")
-    return list
-end
-
 function AutoBuyRJ.fetchFreshRJ(statsEvent)
     local ok, fresh = pcall(function() return statsEvent:InvokeServer() end)
     if ok and type(fresh) == "table" then
@@ -4159,7 +4236,7 @@ function AutoBuyRJ.dumpDebugOnce(lastReply, lastBtn)
     AutoBuyRJ.debugDumped = true
     pcall(function()
         local lines = {
-            "=== CUSTOM_PROG v43 AUTO-BUY RJ DEBUG ===",
+            "=== CUSTOM_PROG v47 AUTO-BUY RJ DEBUG ===",
             "LastRemoteReply: " .. tostring(lastReply),
             "LastActivateBtn: " .. tostring(lastBtn),
             "DiscoveredPayloads: " .. tostring(#AutoBuyRJ.discoveredPayloads),
@@ -4674,22 +4751,27 @@ AutoBuyRJ.planAndBuyExact = true
 
 -- Safe BSS Basic Egg cost floors (100% Pure Remote auto-buys the exact second Honey is enough; caps at 10,000,000 Honey at 25+ bees!)
 local BASIC_EGG_COSTS_BY_BEES = {
-    [0] = 1000, [1] = 1000, [2] = 1000, [3] = 2000,
-    [4] = 4000, [5] = 7500, [6] = 14000, [7] = 25000,
-    [8] = 45000, [9] = 80000, [10] = 140000, [11] = 240000,
-    [12] = 400000, [13] = 650000, [14] = 1000000, [15] = 1500000,
-    [16] = 2200000, [17] = 3200000, [18] = 4500000, [19] = 6000000,
-    [20] = 7500000, [21] = 8500000, [22] = 9500000, [23] = 10000000,
-    [24] = 10000000,
+    [0] = 1000, [1] = 1000, [2] = 1000, [3] = 1500,
+    [4] = 2000, [5] = 3500, [6] = 5500, [7] = 8500,
+    [8] = 13000, [9] = 20000, [10] = 30000, [11] = 45000,
+    [12] = 70000, [13] = 110000, [14] = 170000, [15] = 260000,
+    [16] = 400000, [17] = 600000, [18] = 900000, [19] = 1400000,
+    [20] = 2100000, [21] = 3200000, [22] = 4800000, [23] = 7000000,
+    [24] = 9000000,
 }
 
 function EggShopState.getMinCost(filledBees)
     local b = math.floor(tonumber(filledBees) or 0)
-    -- Auto-reset dynamicCost whenever bee count changes (e.g. after Silver/Gold/Event egg hatch!)
+    local now = os.time()
+    -- Auto-reset dynamicCost whenever bee count changes OR after 90s (prevents transient lag from locking egg floor high!)
     if EggShopState.dynamicCostBees ~= b then
         EggShopState.dynamicCostBees = b
         EggShopState.dynamicCost = 0
+        EggShopState.dynamicCostSetAt = 0
         EggShopState.failCount = 0
+    elseif (EggShopState.dynamicCost or 0) > 0 and (EggShopState.dynamicCostSetAt or 0) > 0 and (now - EggShopState.dynamicCostSetAt) >= 90 then
+        EggShopState.dynamicCost = 0
+        EggShopState.dynamicCostSetAt = 0
     end
     -- 25+ bees (buying 26th+ bee): Basic Egg is ALWAYS 10,000,000 Honey (exact BSS cap!)
     local baseCost = (b >= 25) and 10000000 or (BASIC_EGG_COSTS_BY_BEES[b] or 1000)
@@ -5240,6 +5322,7 @@ local function buyBasicEggClean(itemEvent, toyEvent, statsEvent, beforeEggs, bef
     -- Pure Remote Mode (default): NEVER tween to Basic Egg Shop Pad or open Shop UI!
     if not CONFIG.ALLOW_SHOP_PAD_FALLBACK then
         EggShopState.dynamicCost = math.min(10000000, math.max(EggShopState.dynamicCost or 0, math.floor(beforeHoney * 1.12)))
+        EggShopState.dynamicCostSetAt = os.time()
         return false, "", true
     end
     if (not needPad) and EggShopState.failCount < 1 then
@@ -5440,8 +5523,15 @@ local function buyEventBeeEgg(itemEvent, statsEvent, ev, beforeTickets)
     table.insert(payloads, { Mute = true, Category = "Event", Type = ev.id })
 
     for _, payload in ipairs(payloads) do
-        pcall(function() itemEvent:InvokeServer("Purchase", payload) end)
-        task.wait(0.6)
+        local okEv, resEv = pcall(function() return itemEvent:InvokeServer("Purchase", payload) end)
+        if okEv and type(resEv) == "string" then
+            local lre = string.lower(resEv)
+            if string.find(lre, "not enough", 1, true) or string.find(lre, "afford", 1, true)
+                or string.find(lre, "already", 1, true) or string.find(lre, "owned", 1, true) then
+                break
+            end
+        end
+        task.wait(0.5)
         local okF, fresh = pcall(function() return statsEvent:InvokeServer() end)
         if okF and type(fresh) == "table" then
             local _, afterCount = findOwnedEggKey(fresh.Eggs, ev.eggKeys)
@@ -5723,9 +5813,9 @@ local function handleFirstEggConvertStuck(hive, hiveCmd, filledBees, pollen, cap
     local stuckSec = now - fullPollenStart
     if stuckSec < 12 then return false end
 
-    local btn, btnText = getActivateButtonInfo()
+    local btn, btnText, btnVis = getActivateButtonInfo()
     local lowerBtn = string.lower(btnText)
-    if string.find(lowerBtn, "stop", 1, true) then
+    if btnVis and string.find(lowerBtn, "stop", 1, true) then
         return false -- Nagko-convert na!
     end
 
@@ -6166,7 +6256,7 @@ task.spawn(function()
                         and ((not sp.needPorcelain) or hasPorcelainHive)
                     if gateOK and not hasOwnedItem(stats, sp.name, sp.cat, sp.slot) then
                         if honey >= (sp.cost or 0) then
-                            if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot) then
+                            if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot, sp.cost) then
                                 setStatus("Bought " .. sp.name .. "!")
                                 return
                             end
@@ -6210,10 +6300,17 @@ task.spawn(function()
                 end
             end
 
-            -- 2. Main Ordered Progression
+            -- 2. Main Ordered Progression (tracks cumulative protectedMats so later composite recipes NEVER eat earlier gear's mats!)
             local seenGearMat = {}
+            local cumulativeProtected = {}
             local statusShown = false
             local fallbackStatus = nil
+
+            local function copyProtTable(tbl)
+                local out = {}
+                for k, v in pairs(tbl) do out[k] = v end
+                return out
+            end
 
             for _, step in ipairs(PROGRESSION) do
                 if not (step.optionalCobalt and CONFIG.SKIP_COBALT_FOR_DIAMOND) then
@@ -6243,7 +6340,7 @@ task.spawn(function()
                             end
 
                             -- Auto-buy missing direct RoyalJelly requirement (e.g. Elite Blue/Red Guard needs 10 RJ) if all other mats & Honey are ready!
-                            if missingMats and step.mats and step.mats.RoyalJelly and filledBees >= 15 and CONFIG.AUTO_BUY_RJ_FOR_BLENDER then
+                            if missingMats and step.mats and step.mats.RoyalJelly and filledBees >= 15 and CONFIG.AUTO_BUY_RJ_FOR_BLENDER and (itemFailCooldown[step.name] or 0) <= os.time() then
                                 local needRJ = step.mats.RoyalJelly - AutoBuyRJ.getRJCount(eggs)
                                 if needRJ > 0 then
                                     local otherMissing = false
@@ -6274,8 +6371,17 @@ task.spawn(function()
                                 end
                             end
 
-                            local stageAllowed = (step.phase ~= "late") or (filledBees >= 48)
+                            local stageAllowed = ((step.phase ~= "late") or (filledBees >= 48))
+                                and ((not step.blendMinBees) or (filledBees >= step.blendMinBees))
+                                and ((not step.blendNeedBubbleMask) or hasBubbleMask)
                             if stageAllowed and step.mats and hasMissingCraftableMats(eggs, step.mats) then
+                                local stepProt = copyProtTable(cumulativeProtected)
+                                -- Also protect this item's OWN sibling craftable mats (e.g. Petal Belt's StarJelly won't eat Petal Belt's own 50 Glitter!)
+                                for sm, sa in pairs(step.mats) do
+                                    if RECIPES[sm] and (stepProt[sm] or 0) < sa then
+                                        stepProt[sm] = sa
+                                    end
+                                end
                                 local matKeys = {}
                                 for mat in pairs(step.mats) do
                                     if RECIPES[mat] then table.insert(matKeys, mat) end
@@ -6285,9 +6391,35 @@ task.spawn(function()
                                     local reqAmt = step.mats[mat]
                                     if getItemCount(eggs, mat) < reqAmt and not seenGearMat[mat] then
                                         seenGearMat[mat] = true
-                                        -- Allow RJ buying for early items (tiny 2-5 extract cost) or once Porcelain Port-O-Hive is owned!
-                                        local canBuyRJForStep = (step.phase == "early") or hasPorcelainHive
-                                        table.insert(mainGearBlenderNeeds, { mat = mat, target = reqAmt, allowBuyRJ = canBuyRJForStep })
+                                        -- If a non-blocking early item is missing ANY non-RJ-bottlenecked mat (MoonCharms/Stingers OR uncraftable Glitter), use FREE RJ only until Porcelain Hive!
+                                        local blockedByNonRJ = false
+                                        if step.nonBlockingOnMats and not hasPorcelainHive then
+                                            for mk, mv in pairs(step.mats) do
+                                                local curCnt = getItemCount(eggs, mk)
+                                                if curCnt < mv and mk ~= "RoyalJelly" then
+                                                    local rec = RECIPES[mk]
+                                                    if not rec then
+                                                        blockedByNonRJ = true
+                                                        break
+                                                    elseif (tonumber(rec.RoyalJelly) or 0) == 0 and maxCraftable(stats, eggs, mk, stepProt) < (mv - curCnt) then
+                                                        -- e.g. Beekeeper's Mask missing Glitter & cannot craft Glitter yet -> don't drain 80M Honey on Enzymes/Oil!
+                                                        blockedByNonRJ = true
+                                                        break
+                                                    end
+                                                end
+                                            end
+                                        end
+                                        local canBuyRJForStep = hasPorcelainHive or (step.phase == "early" and not blockedByNonRJ)
+                                        table.insert(mainGearBlenderNeeds, { mat = mat, target = reqAmt, allowBuyRJ = canBuyRJForStep, protectedMats = stepProt })
+                                    end
+                                end
+                            end
+
+                            -- Protect craftable mats ONLY for active/unlocked stage gear (NEVER let locked 50-Bee Tide Popper/Coconut Belt freeze 35-Bee Planters!)
+                            if (stageAllowed or step.phase == "early") and step.mats then
+                                for pm, pa in pairs(step.mats) do
+                                    if RECIPES[pm] and (cumulativeProtected[pm] or 0) < pa then
+                                        cumulativeProtected[pm] = pa
                                     end
                                 end
                             end
@@ -6350,13 +6482,24 @@ task.spawn(function()
             if now - lastBlenderCheck >= 12 then
                 lastBlenderCheck = now
                 local blenderNeeds = {}
+                local planterProt = copyProtTable(cumulativeProtected)
                 for _, item in ipairs(mainGearBlenderNeeds) do table.insert(blenderNeeds, item) end
-                for _, item in ipairs(planterBlenderNeeds) do table.insert(blenderNeeds, item) end
-                if #blenderNeeds == 0 and filledBees >= 25 and not hasBubbleMask then
-                    -- Background pre-craft: allowBuyRJ = false (uses free RJ only, NEVER drains Honey while saving for Dipper/Slots!)
-                    table.insert(blenderNeeds, { mat = "BlueExtract", target = 50, allowBuyRJ = false })
-                    table.insert(blenderNeeds, { mat = "Oil", target = 15, allowBuyRJ = false })
-                    table.insert(blenderNeeds, { mat = "Glitter", target = 15, allowBuyRJ = false })
+                for _, item in ipairs(planterBlenderNeeds) do
+                    item.protectedMats = planterProt
+                    table.insert(blenderNeeds, item)
+                end
+                if filledBees >= 25 and not hasBubbleMask then
+                    -- Lowest-priority free-RJ Bubble Mask pre-craft (runs even if Clay Planters are waiting on Strawberries!)
+                    local bgPre = {
+                        { mat = "BlueExtract", target = 50 },
+                        { mat = "Oil",         target = 15 },
+                        { mat = "Glitter",     target = 15 },
+                    }
+                    for _, bg in ipairs(bgPre) do
+                        if getItemCount(eggs, bg.mat) < bg.target and not seenGearMat[bg.mat] then
+                            table.insert(blenderNeeds, { mat = bg.mat, target = bg.target, allowBuyRJ = false, protectedMats = planterProt })
+                        end
+                    end
                 end
                 runAutoBlender(blenderEvent, itemEvent, toyEvent, statsEvent, stats, blenderNeeds, filledBees, honey)
             end
