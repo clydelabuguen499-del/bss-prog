@@ -1,5 +1,5 @@
 -- ==========================================
--- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v57)
+-- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v59)
 -- Set "prog": false and "progblender": false in Atlas JSON
 -- ==========================================
 local CONFIG = {
@@ -103,7 +103,7 @@ local SPECIAL_EMPTY_SLOT_EGGS = {
 
 
 
--- 1. MAIN PROGRESSION (v57 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
+-- 1. MAIN PROGRESSION (v59 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
 local PROGRESSION = {
   -- [PAGE 2: 0 - 25 BEES (VERIFIED LIVE MATS + NON-BLOCKING MAT GATES)]
   { phase = "early", type = "item", name = "Magnet",         cat = "Collector", slot = "Collector", cost = 5500 },
@@ -195,7 +195,7 @@ local PROGRESSION = {
    mats = { Coconut = 500, TropicalDrink = 1500, PurplePotion = 200, HardWax = 200, RefreshingVial = 3, Turpentine = 3 } },
 }
 
--- 2. PARALLEL PLANTERS (v57 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
+-- 2. PARALLEL PLANTERS (v59 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
 local GREEN_ARROW_PLANTERS = {
   { minBees = 10, name = "Plastic Planter",   cat = "Planter", cost = 750000,    exemptSoftWaxGuard = true,
    mats = { MagicBean = 3, SoftWax = 1 } },
@@ -214,10 +214,10 @@ local GREEN_ARROW_PLANTERS = {
 -- 2B. PARALLEL SPRINKLERS (Exact BSS Sprinkler Builder prices & progression gates; Supreme Saturator after SSA Pop Star + 43B)
 local SPRINKLERS = {
   { minBees = 15, name = "Basic Sprinkler",       cat = "Accessory", slot = "Sprinkler", cost = 1111111,     needPortOHive = true },
-  { minBees = 25, name = "Silver Soakers",        cat = "Accessory", slot = "Sprinkler", cost = 22222222,    needBluePortOHive = true },
+  { minBees = 25, name = "Silver Soakers",        cat = "Accessory", slot = "Sprinkler", cost = 22222222,    needBluePortOHive = true, needMondoBelt = true },
   { minBees = 35, name = "Golden Gushers",        cat = "Accessory", slot = "Sprinkler", cost = 333333333,   needPorcelain = true, needBubbleMask = true },
-  { minBees = 40, name = "Diamond Drenchers",     cat = "Accessory", slot = "Sprinkler", cost = 4444444444,  needDiamondMask = true },
-  { minBees = 43, name = "The Supreme Saturator", cat = "Accessory", slot = "Sprinkler", cost = 55555555555, needPopStar = true },
+  { minBees = 40, name = "Diamond Drenchers",     cat = "Accessory", slot = "Sprinkler", cost = 4444444444,  needDiamondMask = true, holdPreSSA38 = true },
+  { minBees = 43, name = "The Supreme Saturator", cat = "Accessory", slot = "Sprinkler", cost = 55555555555, needPopStar = true, needPetalBelt = true },
 }
 
 -- 3. GEAR TIER MAPS
@@ -316,7 +316,7 @@ local BLENDER_SHORT = {
   SuperSmoothie = "Smoothie",
 }
 
--- 4B. CONSOLIDATED v57 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
+-- 4B. CONSOLIDATED v59 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
 local V48 = {
   BLENDER_HARD_BANS = {
     StarJelly  = true,
@@ -346,6 +346,7 @@ local V48 = {
   MYTHIC_BEES_SET = {
     Fuzzy = true, Buoyant = true, Tadpole = true, Vector = true, Spicy = true, Precise = true,
   },
+  BLUE_META_SET = { Music = true, Baby = true, Frosty = true, Bubble = true, Carpenter = true, Diamond = true, Ninja = true },
   STAR_TREAT_ORDER = { "Tabby", "Festive", "Vicious", "Cobalt", "Puppy", "Gummy", "Photon" },
   PETAL_ORDER      = { "Petal Belt", "Petal Wand", "Wind Shrine" },
   -- Medium #1: Black Bear Diamond Egg finale ("Quest Of Legends") & post-Diamond Egg milestones (avoids Stump/Coconut/1B Star Jelly & Mythic quests)
@@ -1468,7 +1469,7 @@ local function dumpSlotDebugOnce(lastReply, lastBtn, targetObj)
   slotDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v57 HIVE SLOT DEBUG ===",
+      "=== CUSTOM_PROG v59 HIVE SLOT DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredSlotPayloads: " .. tostring(#discoveredSlotPayloads),
@@ -1493,7 +1494,7 @@ local function dumpEggDebugOnce(lastReply, lastBtn)
   debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v57 DEBUG ===",
+      "=== CUSTOM_PROG v59 DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#discoveredEggPayloads),
@@ -2007,7 +2008,7 @@ local function dumpRJDebugOnce(stats, x, y, cell, reason, hatchEvent)
   rjDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v57 RJ DEBUG ===",
+      "=== CUSTOM_PROG v59 RJ DEBUG ===",
       "Reason: " .. tostring(reason or "UnverifiedGifted"),
       "Cell: (" .. tostring(x) .. "," .. tostring(y) .. ") Name=" .. tostring(cell and cell.Name or "nil"),
       "HatchEvent: " .. tostring(hatchEvent and (hatchEvent.Name .. " [" .. hatchEvent.ClassName .. "]") or "nil"),
@@ -2787,6 +2788,8 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
     local seenSp = {}
     local function pushSp(p)
       if type(p) ~= "table" or type(p.Category) ~= "string" or type(p.Type) ~= "string" then return end
+      -- HARD GUARD: NEVER send Category = "Eggs" for Sprinklers (prevents accidental Basic/Diamond Egg buys!)
+      if normStr(p.Category) == "eggs" then return end
       local k = p.Category .. "|" .. p.Type .. "|" .. tostring(p.Amount or "") .. "|" .. tostring(p.Mute == true)
       if not seenSp[k] then
         seenSp[k] = true
@@ -2797,23 +2800,19 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
     if type(gcSp) == "table" then
       for _, p in ipairs(gcSp) do pushSp(p) end
     end
-    local shortMap = {
-      ["Basic Sprinkler"]       = "Basic",
-      ["Silver Soakers"]        = "Silver",
-      ["Golden Gushers"]        = "Golden",
-      ["Diamond Drenchers"]     = "Diamond",
-      ["The Supreme Saturator"] = "Supreme",
-    }
     local typeVariants = { itemName, noSpace }
-    if shortMap[itemName] then table.insert(typeVariants, shortMap[itemName]) end
     if itemName == "The Supreme Saturator" then
       table.insert(typeVariants, "Supreme Saturator")
       table.insert(typeVariants, "SupremeSaturator")
     end
-    local cats = { "Accessory", "Sprinkler", "Tool", "Eggs" }
+    local cats = { "Accessory", "Sprinkler", "Sprinklers", "Tool" }
     for _, c in ipairs(cats) do
       for _, t in ipairs(typeVariants) do
         pushSp({ Category = c, Type = t, Amount = 1 })
+      end
+    end
+    for _, c in ipairs(cats) do
+      for _, t in ipairs(typeVariants) do
         pushSp({ Mute = true, Category = c, Type = t })
       end
     end
@@ -2845,12 +2844,19 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
   local lastReply = ""
   local badgeLocked = false
   local notAfford = false
+  local spReplies = {}
+  local spSeenReply = {}
+  local lastFreshStats = nil
   for _, payload in ipairs(attempts) do
     local okCall, res = pcall(function()
       return itemEvent:InvokeServer("Purchase", payload)
     end)
     if okCall and res ~= nil then
       lastReply = tostring(res)
+      if slot == "Sprinkler" and not spSeenReply[lastReply] then
+        spSeenReply[lastReply] = true
+        table.insert(spReplies, "[" .. tostring(payload.Category) .. "/" .. tostring(payload.Type) .. "] " .. lastReply)
+      end
       if replyMeansAlreadyOwned(res) then
         markOwned(itemName)
         itemFailCooldown[itemName] = nil
@@ -2870,10 +2876,13 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
     end
     task.wait(0.4)
     local ok, fresh = pcall(function() return statsEvent:InvokeServer() end)
-    if ok and hasOwnedItem(fresh, itemName, cat, slot) then
-      itemFailCooldown[itemName] = nil
-      lastItemDiag[itemName] = nil
-      return true
+    if ok and type(fresh) == "table" then
+      lastFreshStats = fresh
+      if hasOwnedItem(fresh, itemName, cat, slot) then
+        itemFailCooldown[itemName] = nil
+        lastItemDiag[itemName] = nil
+        return true
+      end
     end
     -- Backup Honey-delta confirmation for Sprinklers in case BSS stores them under an unmapped key
     if slot == "Sprinkler" and expectedCost and expectedCost >= 1000000 and beforeHoney >= expectedCost then
@@ -2889,11 +2898,48 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
 
   if slot == "Sprinkler" and (not badgeLocked) and (not notAfford) and (not V48.state.sprinklerDebugDumped) and writefile then
     V48.state.sprinklerDebugDumped = true
-    pcall(writefile, "CUSTOM_PROG_SPRINKLER_DEBUG.txt",
-      "=== CUSTOM_PROG v57 SPRINKLER DEBUG ===\nItem: " .. tostring(itemName)
-      .. "\nAttempts: " .. tostring(#attempts)
-      .. "\nLastReply: " .. tostring(lastReply ~= "" and lastReply or "(nil)")
-      .. "\nBeforeHoney: " .. tostring(beforeHoney))
+    pcall(function()
+      local dLines = {
+        "=== CUSTOM_PROG v59 SPRINKLER DEBUG ===",
+        "Item: " .. tostring(itemName),
+        "Attempts: " .. tostring(#attempts),
+        "BeforeHoney: " .. tostring(beforeHoney),
+        "UniqueReplies (" .. tostring(#spReplies) .. "): " .. (#spReplies > 0 and table.concat(spReplies, " | ") or "(none)"),
+      }
+      if type(lastFreshStats) ~= "table" then
+        local okD, stD = pcall(function() return statsEvent:InvokeServer() end)
+        if okD and type(stD) == "table" then lastFreshStats = stD end
+      end
+      if type(lastFreshStats) == "table" then
+        local ea = lastFreshStats.EquippedAccessories
+        if type(ea) == "table" then
+          local sub = {}
+          for ek, ev in pairs(ea) do
+            table.insert(sub, tostring(ek) .. "=" .. tostring(ev))
+          end
+          table.sort(sub)
+          table.insert(dLines, "EquippedAccessories: {" .. table.concat(sub, ", ") .. "}")
+        else
+          table.insert(dLines, "EquippedAccessories: " .. tostring(ea))
+        end
+        for sk, sv in pairs(lastFreshStats) do
+          if string.find(string.lower(tostring(sk)), "sprinkler", 1, true) then
+            if type(sv) == "table" then
+              local sub = {}
+              local n = 0
+              for k2, v2 in pairs(sv) do
+                n = n + 1
+                if n <= 20 then table.insert(sub, tostring(k2) .. "=" .. tostring(v2)) end
+              end
+              table.insert(dLines, tostring(sk) .. ": {" .. table.concat(sub, ", ") .. "}")
+            else
+              table.insert(dLines, tostring(sk) .. " = " .. tostring(sv))
+            end
+          end
+        end
+      end
+      writefile("CUSTOM_PROG_SPRINKLER_DEBUG.txt", table.concat(dLines, "\n"))
+    end)
   end
 
   if lastReply ~= "" then
@@ -3388,7 +3434,7 @@ function MTopShopUI.dumpShopGuiTree(shopFrame, tag, buyBtn)
   if slotDebugDumped or not writefile then return end
   slotDebugDumped = true
   pcall(function()
-    local lines = { "=== CUSTOM_PROG v57 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
+    local lines = { "=== CUSTOM_PROG v59 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
     local getUpv = (debug and debug.getupvalues) or getupvalues
     local getCon = (debug and debug.getconstants) or getconstants
     if buyBtn then
@@ -4231,7 +4277,7 @@ function AutoBuyRJ.dumpDebugOnce(lastReply, lastBtn)
   AutoBuyRJ.debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v57 AUTO-BUY RJ DEBUG ===",
+      "=== CUSTOM_PROG v59 AUTO-BUY RJ DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#AutoBuyRJ.discoveredPayloads),
@@ -6303,7 +6349,7 @@ end
 
 
 -- ==========================================
--- v57 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
+-- v59 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
 -- ==========================================
 function V48.cooldownReady(key, sec)
   local now = os.time()
@@ -6312,7 +6358,7 @@ function V48.cooldownReady(key, sec)
   return true
 end
 
--- v57 Bounded 1-time GC lookup (capped at 35,000 tables) for exact BSS Sprinkler { Category, Type } payloads
+-- v58 Bounded 1-time GC lookup (capped at 75,000 tables) for exact BSS Sprinkler { Category, Type } payloads (strictly skips Eggs!)
 function V48.findSprinklerPayloads(itemName)
   if V48.state.sprinklerPayloads == nil then
     local map = {}
@@ -6323,24 +6369,30 @@ function V48.findSprinklerPayloads(itemName)
         for _, obj in ipairs(getgc(true)) do
           if type(obj) == "table" then
             checked = checked + 1
-            if checked > 35000 then break end
+            if checked > 75000 then break end
             local okC, cVal = pcall(rawget, obj, "Category")
-            local okT, tVal = pcall(rawget, obj, "Type")
-            local okN, nVal = pcall(rawget, obj, "Name")
-            if okC and type(cVal) == "string" and (okT and type(tVal) == "string" or okN and type(nVal) == "string") then
-              local probe = normStr(tostring(nVal or "") .. " " .. tostring(tVal or "") .. " " .. tostring(cVal))
-              local matchedKey = nil
-              for _, kw in ipairs(spKeywords) do
-                if string.find(probe, kw, 1, true) then
-                  matchedKey = kw
-                  break
+            if okC and type(cVal) == "string" and normStr(cVal) ~= "eggs" then
+              local okT, tVal = pcall(rawget, obj, "Type")
+              local okN, nVal = pcall(rawget, obj, "Name")
+              local okDN, dnVal = pcall(rawget, obj, "DisplayName")
+              local hasAnyName = (okT and type(tVal) == "string") or (okN and type(nVal) == "string") or (okDN and type(dnVal) == "string")
+              if hasAnyName then
+                local probe = normStr(tostring(nVal or "") .. " " .. tostring(tVal or "") .. " " .. tostring(dnVal or "") .. " " .. tostring(cVal))
+                local matchedKey = nil
+                for _, kw in ipairs(spKeywords) do
+                  if string.find(probe, kw, 1, true) then
+                    matchedKey = kw
+                    break
+                  end
                 end
-              end
-              if matchedKey then
-                local realType = (okT and type(tVal) == "string" and tVal) or nVal
-                map[matchedKey] = map[matchedKey] or {}
-                table.insert(map[matchedKey], { Category = cVal, Type = realType, Amount = 1 })
-                table.insert(map[matchedKey], { Mute = true, Category = cVal, Type = realType })
+                if matchedKey then
+                  local realType = (okT and type(tVal) == "string" and tVal)
+                    or (okN and type(nVal) == "string" and nVal)
+                    or dnVal
+                  map[matchedKey] = map[matchedKey] or {}
+                  table.insert(map[matchedKey], { Category = cVal, Type = realType, Amount = 1 })
+                  table.insert(map[matchedKey], { Mute = true, Category = cVal, Type = realType })
+                end
               end
             end
           end
@@ -6812,24 +6864,47 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
 
   info.giftedTypesDiscovered = V48.Hive.countDiscoveredGiftedTypes(stats, info.activeUniqueGiftedSet)
 
-  -- Apply Module 5.2 100% Protected Hive Slot Rules
-  for _, rec in ipairs(info.cells) do
-    if (rec.beeType == "Basic" and rec.gifted)
-      or V48.EVENT_BEES_SET[rec.beeType]
-      or V48.MYTHIC_BEES_SET[rec.beeType]
-      or (not rec.giftedCertain) then
-      rec.protected = true
-    elseif rec.gifted and V48.NON_MYTHIC_29_SET[rec.beeType]
-      and (info.giftedCounts[rec.beeType] or 0) <= 1
-      and (info.giftedTypesDiscovered < 40 or starEggCount > 0) then
-      rec.protected = true
-    end
-  end
-
   table.sort(info.cells, function(a, b)
     if a.y == b.y then return a.x < b.x end
     return a.y < b.y
   end)
+
+  -- v59 Protect ONLY copy #1 (highest-level Gifted copy per beeType) & flag extra duplicate Gifteds (isDupGifted = true)
+  local bestGiftedCopy = {}
+  for _, rec in ipairs(info.cells) do
+    if rec.gifted == true then
+      local cur = bestGiftedCopy[rec.beeType]
+      if (not cur) or (rec.level > cur.level) then
+        bestGiftedCopy[rec.beeType] = rec
+      end
+    end
+  end
+
+  for _, rec in ipairs(info.cells) do
+    rec.isDupGifted = false
+    if V48.EVENT_BEES_SET[rec.beeType]
+      or V48.MYTHIC_BEES_SET[rec.beeType]
+      or (not rec.giftedCertain) then
+      rec.protected = true
+    elseif rec.beeType == "Basic" and rec.gifted then
+      if bestGiftedCopy["Basic"] == rec then
+        rec.protected = true
+      else
+        rec.protected = false
+        rec.isDupGifted = true
+      end
+    elseif rec.gifted and V48.NON_MYTHIC_29_SET[rec.beeType] then
+      if bestGiftedCopy[rec.beeType] == rec then
+        if info.giftedTypesDiscovered < 40 or starEggCount > 0 then
+          rec.protected = true
+        end
+      else
+        -- Extra duplicate Gifted copy (#2, #3, #4...): NEVER protected, flagged for immediate re-roll!
+        rec.protected = false
+        rec.isDupGifted = true
+      end
+    end
+  end
 
   return info
 end
@@ -7085,6 +7160,11 @@ function V48.Hive.pickUnprotectedSlot(hiveInfo, preferBasic, avoidTypesSet, stri
       local avoided = (avoidTypesSet ~= nil and avoidTypesSet[rec.beeType] == true)
       if not (strictAvoid and avoided) then
         local sc = 0
+        if rec.isDupGifted and not V48.BLUE_META_SET[rec.beeType] then
+          sc = sc + 250
+        elseif rec.isDupGifted then
+          sc = sc + 150
+        end
         if preferBasic and rec.beeType == "Basic" and not rec.gifted then sc = sc + 100 end
         if not rec.gifted then sc = sc + 40 end
         if (hiveInfo.totalCounts[rec.beeType] or 0) > 1 then sc = sc + 20 end
@@ -7267,7 +7347,7 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
   if not (CONFIG.AUTO_GIFTED_29_COLLECT and hatchEvent) then return false end
   if V48.state.hasPopStar or (CONFIG.ONE_ROLL_PER_STAR_AMULET and V48.state.hasAnySSA) then return false end
   if filledBees < 35 or hiveInfo.giftedTypesDiscovered >= 40 then return false end
-  if hiveInfo.serverVerifiedGifted29Count >= 29 then return false end
+  if hiveInfo.activeGifted29Count >= 29 then return false end
   local floorH = math.floor((V48.state.nextQueueHoneyCost or 0) * 1.3)
   if honey <= floorH then return false end
 
@@ -7281,7 +7361,7 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
     + (hasOwnedItem(stats, "Petal Wand", "Collector", "Collector") and 0 or 10)
   if sjCount > sjReserve then
     if hatchEggKeyAtHive(hive, hatchEvent, slot, "StarJelly", "StarJelly (29-Type)", true) then
-      setStatus("GIFTED_COLLECT: StarJelly (" .. tostring(hiveInfo.serverVerifiedGifted29Count) .. "/29)")
+      setStatus("GIFTED_COLLECT: StarJelly (" .. tostring(hiveInfo.activeGifted29Count) .. "/29)")
       return true
     end
   end
@@ -7301,7 +7381,7 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
   if rjCount <= 0 then return false end
 
   local rolls = math.min(rjCount, 15)
-  runAtHive(hive, "GIFTED_COLLECT (" .. tostring(hiveInfo.serverVerifiedGifted29Count) .. "/29)...", function()
+  runAtHive(hive, "GIFTED_COLLECT (" .. tostring(hiveInfo.activeGifted29Count) .. "/29)...", function()
     for _ = 1, rolls do
       pcall(callRemote, hatchEvent, slot.x, slot.y, "RoyalJelly", 1, false)
       task.wait(0.65)
@@ -7315,7 +7395,7 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
       if V48.MYTHIC_BEES_SET[newName] or V48.EVENT_BEES_SET[newName] then
         return true
       end
-      if isG and (newName == "Basic" or (V48.NON_MYTHIC_29_SET[newName] and not hiveInfo.serverVerifiedGifted29Set[newName])) then
+      if isG and (newName == "Basic" or (V48.NON_MYTHIC_29_SET[newName] and not hiveInfo.activeGifted29Set[newName])) then
         setStatus("Collected Gifted " .. newName .. "!")
         return true
       end
@@ -7493,7 +7573,7 @@ function V48.Hive.handleStarAmuletModal(targetRank)
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v57 STAR AMULET MODAL DEBUG ===\nAborting modal click: 0 stat/tier TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
+        "=== CUSTOM_PROG v59 STAR AMULET MODAL DEBUG ===\nAborting modal click: 0 stat/tier TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
     end
     setStatus("AMULET_MODAL: Unreadable (Aborted Safely)")
     if V48.cooldownReady("wh_amulet_modal_err", 1800) then
@@ -7536,7 +7616,7 @@ function V48.Hive.handleStarAmuletModal(targetRank)
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v57 STAR AMULET MODAL DEBUG ===\nAborting modal click: Unreadable Old/New tier! oldTier="
+        "=== CUSTOM_PROG v59 STAR AMULET MODAL DEBUG ===\nAborting modal click: Unreadable Old/New tier! oldTier="
         .. tostring(oldTier) .. " newTier=" .. tostring(newTier)
         .. " oldStats=" .. tostring(oldStatLabels) .. " newStats=" .. tostring(newStatLabels)
         .. "\nRoot=" .. rootContainer:GetFullName())
@@ -8745,7 +8825,7 @@ task.spawn(function()
         V48.state.ssaStatsDebugDumped = true
         pcall(function()
           local dLines = {
-            "=== CUSTOM_PROG v57 SSA/GIFTED STATS DEBUG ===",
+            "=== CUSTOM_PROG v59 SSA/GIFTED STATS DEBUG ===",
             "Bees=" .. tostring(filledBees) .. " GiftedDisc=" .. tostring(hiveInfo.giftedTypesDiscovered)
               .. " Tier=" .. tostring(currentStarTier) .. " Readable=" .. tostring(amuletStatsReadable),
           }
@@ -8824,23 +8904,26 @@ task.spawn(function()
       local vicTag = (V48.state.viciousDiag ~= "") and (" | " .. V48.state.viciousDiag) or ""
       local liveBlendTag = ((bCntHud > 0 and bShortHud ~= "") and (" | B:" .. tostring(bCntHud) .. "x" .. bShortHud) or "") .. vicTag
 
-      -- 0D. Parallel Auto-Buy Sprinklers (v57 Anti-Honey-Steal Gates + 1.15x NextQueueHoneyCost Floor)
+      -- 0D. Parallel Auto-Buy Sprinklers (v58 Milestone-Gated, NO 1.15x Honey Deadlock, Badge-Cooldown Break!)
       if CONFIG.BUY_SPRINKLERS then
         local hasPortOHive = hasOwnedItem(stats, "Port-O-Hive", "Container", "Container")
+        local hasMondoBelt = hasOwnedItem(stats, "Mondo Belt Bag", "Accessory", "Belt")
+        local nowSp = os.time()
         for _, sp in ipairs(SPRINKLERS) do
+          local holdForSSA = sp.holdPreSSA38 and (not hasPopStar) and ((hiveInfo.giftedTypesDiscovered or 0) >= 38)
           local gateOK = (filledBees >= sp.minBees)
             and ((not sp.needPortOHive) or hasPortOHive)
             and ((not sp.needBluePortOHive) or hasBluePortOHive)
+            and ((not sp.needMondoBelt) or hasMondoBelt)
             and ((not sp.needPorcelain) or hasPorcelainHive)
             and ((not sp.needBubbleMask) or hasBubbleMask)
             and ((not sp.needDiamondMask) or hasDiamondMask)
             and ((not sp.needPopStar) or hasPopStar)
+            and ((not sp.needPetalBelt) or hasPetalBelt)
+            and (not holdForSSA)
           if gateOK and not hasOwnedItem(stats, sp.name, sp.cat, sp.slot) then
-            local spCost = sp.cost or 0
-            local spHoneyFloor = math.max(spCost, math.floor((V48.state.nextQueueHoneyCost or 0) * 1.15) + spCost)
-            local canAffordSp = (honey >= spHoneyFloor) or (sp.name == "Basic Sprinkler" and honey >= 2500000)
-            if canAffordSp then
-              if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot, spCost) then
+            if (itemFailCooldown[sp.name] or 0) <= nowSp and honey >= (sp.cost or 0) then
+              if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot, sp.cost or 0) then
                 setStatus("Bought " .. sp.name .. "!")
                 return
               end
