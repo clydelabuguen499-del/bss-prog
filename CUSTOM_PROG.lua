@@ -1,5 +1,5 @@
 -- ==========================================
--- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v53)
+-- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v54)
 -- Set "prog": false and "progblender": false in Atlas JSON
 -- ==========================================
 local CONFIG = {
@@ -94,7 +94,7 @@ local SPECIAL_EMPTY_SLOT_EGGS = {
 
 
 
--- 1. MAIN PROGRESSION (v53 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
+-- 1. MAIN PROGRESSION (v54 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
 local PROGRESSION = {
   -- [PAGE 2: 0 - 25 BEES (VERIFIED LIVE MATS + NON-BLOCKING MAT GATES)]
   { phase = "early", type = "item", name = "Magnet",         cat = "Collector", slot = "Collector", cost = 5500 },
@@ -142,15 +142,16 @@ local PROGRESSION = {
    nonBlockingOnMats = true, mats = { Glitter = 3, SoftWax = 3, MoonCharm = 10 } },
   { phase = "early", type = "bees", target = 35 },
 
-  -- [PAGE 4: 35 - 45 BEES (DIAMOND MASK + SSA POP STAR RUSH + STRAIGHT MONDO BELT BAG -> PETAL BELT)]
-  { phase = "mid",   type = "item", name = "Cobalt Guard",          cat = "Accessory", slot = "LeftGuard", cost = 200000000,
-   nonBlockingOnMats = true, optionalCobalt = true, pauseForDiamondMask = true, needViciousBeforeStinger = true,
-   mats = { BlueExtract = 100, Stinger = 100, Enzymes = 50, Glitter = 25 } },
+  -- [PAGE 4: 35 - 45 BEES (40B -> DIAMOND MASK -> COBALT GUARD -> 43B -> SSA POP STAR RUSH -> PETAL BELT)]
   { phase = "mid",   type = "bees", target = 40 },
   { phase = "mid",   type = "item", name = "Diamond Mask",          cat = "Accessory", slot = "Hat",       cost = 5000000000,
    nonBlockingOnMats = true, blendMinBees = 35, blendNeedBubbleMask = true,
    mats = { BlueExtract = 250, Oil = 150, Glitter = 100, Diamond = 5, ComfortingVial = 1 } },
-  { phase = "mid",   type = "bees", target = 43 },
+  { phase = "mid",   type = "item", name = "Cobalt Guard",          cat = "Accessory", slot = "LeftGuard", cost = 200000000,
+   nonBlockingOnMats = true, optionalCobalt = true, needDiamondMask = true, needViciousBeforeStinger = true,
+   blendMinBees = 40, blendNeedBubbleMask = true,
+   mats = { BlueExtract = 100, Stinger = 100, Enzymes = 50, Glitter = 25 } },
+  { phase = "mid",   type = "bees", target = 43, needDiamondMask = true },
   { phase = "mid",   type = "ssa_popstar", name = "SSA Pop Star",   minGiftedTypes = 40, cost = 10000000000 },
   { phase = "mid",   type = "item", name = "Petal Belt",            cat = "Accessory", slot = "Belt",      cost = 15000000000,
    nonBlockingOnMats = true, blendMinBees = 38, blendNeedBubbleMask = true,
@@ -185,7 +186,7 @@ local PROGRESSION = {
    mats = { Coconut = 500, TropicalDrink = 1500, PurplePotion = 200, HardWax = 200, RefreshingVial = 3, Turpentine = 3 } },
 }
 
--- 2. PARALLEL PLANTERS (v53 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
+-- 2. PARALLEL PLANTERS (v54 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
 local GREEN_ARROW_PLANTERS = {
   { minBees = 10, name = "Plastic Planter",   cat = "Planter", cost = 750000,    exemptSoftWaxGuard = true,
    mats = { MagicBean = 3, SoftWax = 1 } },
@@ -306,7 +307,7 @@ local BLENDER_SHORT = {
   SuperSmoothie = "Smoothie",
 }
 
--- 4B. CONSOLIDATED v53 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
+-- 4B. CONSOLIDATED v54 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
 local V48 = {
   BLENDER_HARD_BANS = {
     StarJelly  = true,
@@ -410,8 +411,8 @@ function V48.isTicketBuyAllowed(itemType)
 end
 
 local env = (getgenv and getgenv()) or _G
-if env.BSS_MACRO_BLUE_PROG_V53_FINAL then return end
-env.BSS_MACRO_BLUE_PROG_V53_FINAL = true
+if env.BSS_MACRO_BLUE_PROG_V54_FINAL then return end
+env.BSS_MACRO_BLUE_PROG_V54_FINAL = true
 
 repeat task.wait(1) until game:IsLoaded()
 
@@ -1623,7 +1624,7 @@ local function dumpSlotDebugOnce(lastReply, lastBtn, targetObj)
   slotDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v53 HIVE SLOT DEBUG ===",
+      "=== CUSTOM_PROG v54 HIVE SLOT DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredSlotPayloads: " .. tostring(#discoveredSlotPayloads),
@@ -1648,7 +1649,7 @@ local function dumpEggDebugOnce(lastReply, lastBtn)
   debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v53 DEBUG ===",
+      "=== CUSTOM_PROG v54 DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#discoveredEggPayloads),
@@ -2162,7 +2163,7 @@ local function dumpRJDebugOnce(stats, x, y, cell, reason, hatchEvent)
   rjDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v53 RJ DEBUG ===",
+      "=== CUSTOM_PROG v54 RJ DEBUG ===",
       "Reason: " .. tostring(reason or "UnverifiedGifted"),
       "Cell: (" .. tostring(x) .. "," .. tostring(y) .. ") Name=" .. tostring(cell and cell.Name or "nil"),
       "HatchEvent: " .. tostring(hatchEvent and (hatchEvent.Name .. " [" .. hatchEvent.ClassName .. "]") or "nil"),
@@ -3505,7 +3506,7 @@ function MTopShopUI.dumpShopGuiTree(shopFrame, tag, buyBtn)
   if slotDebugDumped or not writefile then return end
   slotDebugDumped = true
   pcall(function()
-    local lines = { "=== CUSTOM_PROG v53 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
+    local lines = { "=== CUSTOM_PROG v54 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
     local getUpv = (debug and debug.getupvalues) or getupvalues
     local getCon = (debug and debug.getconstants) or getconstants
     if buyBtn then
@@ -4348,7 +4349,7 @@ function AutoBuyRJ.dumpDebugOnce(lastReply, lastBtn)
   AutoBuyRJ.debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v53 AUTO-BUY RJ DEBUG ===",
+      "=== CUSTOM_PROG v54 AUTO-BUY RJ DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#AutoBuyRJ.discoveredPayloads),
@@ -6410,7 +6411,7 @@ end
 
 
 -- ==========================================
--- v53 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
+-- v54 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
 -- ==========================================
 function V48.cooldownReady(key, sec)
   local now = os.time()
@@ -6439,7 +6440,7 @@ function V48.computeNextQueueHoneyCost(stats, eggs, filledBees, totalSlots, empt
     local stepSkipped = false
     if step.optionalCobalt and CONFIG.SKIP_COBALT_FOR_DIAMOND then
       stepSkipped = true
-    elseif step.pauseForDiamondMask and (not hasDiamondMask) and getItemCount(eggs, "Diamond") >= 5 then
+    elseif step.type == "item" and step.needDiamondMask and (not hasDiamondMask) then
       stepSkipped = true
     elseif step.needViciousBeforeStinger and (not hiveInfo.hasVicious) then
       stepSkipped = true
@@ -6466,7 +6467,7 @@ function V48.computeNextQueueHoneyCost(stats, eggs, filledBees, totalSlots, empt
           end
         end
       elseif step.type == "bees" then
-        if filledBees < step.target and not (step.needPopStar and not hasPopStar) then
+        if filledBees < step.target and not (step.needPopStar and not hasPopStar) and not (step.needDiamondMask and not hasDiamondMask) then
           if (not emptyCell) and totalSlots < step.target then
             local nextS = totalSlots + 1
             return math.max(SLOT_MIN_COST[nextS] or 0, dynamicSlotCost[nextS] or 0)
@@ -7285,7 +7286,7 @@ function V48.Hive.handleSSAModalChoice()
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v53 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
+        "=== CUSTOM_PROG v54 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
     end
     setStatus("SSA_MODAL: Unreadable (Aborted Safely)")
     return false, false, true
@@ -7318,7 +7319,7 @@ function V48.Hive.handleSSAModalChoice()
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v53 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found on New Amulet side!\nRoot=" .. rootContainer:GetFullName())
+        "=== CUSTOM_PROG v54 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found on New Amulet side!\nRoot=" .. rootContainer:GetFullName())
     end
     setStatus("SSA_MODAL: New Card Unreadable (Aborted)")
     return false, false, true
@@ -7600,76 +7601,14 @@ function V48.Tickets.tryClaimFreeLidDiamondEgg(eggs, filledBees, statsEvent)
   return false
 end
 
--- Critical #13: Vicious Bee 250-Stinger Claim Pad Fallback + Debug Dump
-function V48.Tickets.tryClaimViciousAtPad(statsEvent, vicKeys)
-  local padCF = nil
-  for _, obj in ipairs(workspace:GetDescendants()) do
-    if not isExcludedFolder(obj) then
-      if obj:IsA("Model") or obj:IsA("Folder") then
-        local ln = normStr(obj.Name)
-        if string.find(ln, "vicious", 1, true) and not string.find(ln, "monster", 1, true) then
-          local pad = findPadInContainer(obj, 0, 120, 40)
-          if pad then padCF = getPartStandCFrame(pad); break end
-        end
-      elseif obj:IsA("TextLabel") or obj:IsA("TextButton") then
-        local okT, raw = pcall(function() return obj.Text end)
-        if okT and type(raw) == "string" and string.find(normStr(raw), "viciousbee", 1, true) then
-          local sp = obj:FindFirstAncestorWhichIsA("BasePart")
-          if sp and sp.Position.Y < 120 then
-            local nearby = findNearbyFlatPads(sp.Position, math.max(0, sp.Position.Y - 12), sp.Position.Y + 8, 22)
-            padCF = nearby[1] and getPartStandCFrame(nearby[1].part) or getPartStandCFrame(sp)
-            break
-          end
-        end
-      end
-    end
-  end
-
-  if not padCF then
-    if (not V48.state.viciousDebugDumped) and writefile then
-      V48.state.viciousDebugDumped = true
-      pcall(writefile, "CUSTOM_PROG_VICIOUS_DEBUG.txt", "=== CUSTOM_PROG v53 VICIOUS DEBUG ===\nVicious 250-Stinger pad not located in workspace.")
-    end
-    return false
-  end
-
-  local claimed = false
-  tweenToAndHold(padCF, 0.85, function()
-    local btn, _, vis = getActivateButtonInfo()
-    if vis and btn then
-      pressEKey()
-      task.wait(0.55)
-      clickConfirmPurchaseButton()
-      task.wait(0.4)
-      local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
-      if okF and type(fr) == "table" and findOwnedEggKey(fr.Eggs, vicKeys) then
-        claimed = true
-        return true
-      end
-      fireGuiSignalsOnce(btn)
-      task.wait(0.55)
-      clickConfirmPurchaseButton()
-      task.wait(0.4)
-      local okF2, fr2 = pcall(function() return statsEvent:InvokeServer() end)
-      if okF2 and type(fr2) == "table" and findOwnedEggKey(fr2.Eggs, vicKeys) then
-        claimed = true
-        return true
-      end
-    end
-    return claimed
-  end, 0.25)
-
-  return claimed
-end
-
--- Module 3: Vicious Bee (250 Stingers + 10K Treat Ramp) & Ticket Tent Steps 4-5 (Diamond Egg + Star Treat)
-function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, hatchEvent, statsEvent, stats, emptyCell, presentBees, filledBees, honey)
+-- Module 3: Vicious Bee (Pure-Remote ToyEvent Claim + 10K Treat Ramp) & Ticket Tent Steps 4-5 (Diamond Egg + Star Treat)
+function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, hatchEvent, statsEvent, stats, emptyCell, presentBees, filledBees, honey)
   if type(stats) ~= "table" then return false end
   local eggs = stats.Eggs or {}
   local tickets = getTicketCount(eggs)
   local vicKeys = { "Vicious", "ViciousBee", "ViciousEgg", "ViciousBeeJelly", "ViciousJelly" }
 
-  -- A. Vicious Bee Priority (250 Stingers BEFORE Cobalt/Crimson Guards! Critical #13: full vicKeys + pad fallback + HUD diag!)
+  -- A. Vicious Bee Priority (250 Stingers BEFORE Cobalt/Crimson Guards! Hotfix #4: Pure-remote ToyEvent("Vicious Bee Claimer"), ZERO pad tweening!)
   if CONFIG.AUTO_VICIOUS_BEE and not hiveInfo.hasVicious then
     local vicKey = findOwnedEggKey(eggs, vicKeys)
     if vicKey then
@@ -7681,31 +7620,27 @@ function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, hatchEvent, 
           return true
         end
       end
-    elseif getItemCount(eggs, "Stinger") >= 250 and itemEvent and V48.cooldownReady("buy_vicious", (V48.state.viciousBuyFails >= 3) and 180 or 30) then
-      setStatus("Claiming Vicious Bee (250 Stingers)...")
-      for _, p in ipairs({
-        { Category = "Eggs", Type = "Vicious", Amount = 1 },
-        { Category = "Eggs", Type = "ViciousBee", Amount = 1 },
-        { Mute = true, Category = "Eggs", Type = "Vicious Bee" },
-      }) do
-        pcall(function() return itemEvent:InvokeServer("Purchase", p) end)
-        task.wait(0.4)
+    else
+      local beforeStingers = getItemCount(eggs, "Stinger")
+      if beforeStingers >= 250 and toyEvent and V48.cooldownReady("buy_vicious", (V48.state.viciousBuyFails >= 3) and 180 or 30) then
+        setStatus("Claiming Vicious Bee (250 Stingers)...")
+        pcall(callRemote, toyEvent, "Vicious Bee Claimer")
+        task.wait(0.6)
         local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
-        if okF and type(fr) == "table" and findOwnedEggKey(fr.Eggs, vicKeys) then
+        local claimedOK = false
+        if okF and type(fr) == "table" then
+          local frEggs = fr.Eggs or {}
+          if findOwnedEggKey(frEggs, vicKeys) or getItemCount(frEggs, "Stinger") < beforeStingers then
+            claimedOK = true
+          end
+        end
+        if claimedOK then
           V48.state.viciousBuyFails = 0
           V48.state.viciousDiag = ""
           setStatus("Claimed Vicious Bee Egg!")
           return true
         end
-      end
-      V48.state.viciousBuyFails = V48.state.viciousBuyFails + 1
-      if V48.state.viciousBuyFails >= 2 then
-        if V48.Tickets.tryClaimViciousAtPad(statsEvent, vicKeys) then
-          V48.state.viciousBuyFails = 0
-          V48.state.viciousDiag = ""
-          setStatus("Claimed Vicious Bee (Pad)!")
-          return true
-        end
+        V48.state.viciousBuyFails = V48.state.viciousBuyFails + 1
         V48.state.viciousDiag = "ViciousFail"
         setStatus("ViciousFail (250+ Stingers)")
       end
@@ -8142,7 +8077,7 @@ task.spawn(function()
       end
 
       -- 0A-4. Module 3: Vicious Bee (250 Stingers + 10K Treat Ramp) & Ticket Tent Steps 4-5 (Diamond Egg -> Star Treat)
-      if V48.Tickets.runTicketAndVicious(curHive, hiveInfo, itemEvent, hatchEvent, statsEvent, stats, safeEmptyCell, presentBees, filledBees, honey) then
+      if V48.Tickets.runTicketAndVicious(curHive, hiveInfo, itemEvent, toyEvent, hatchEvent, statsEvent, stats, safeEmptyCell, presentBees, filledBees, honey) then
         return
       end
 
@@ -8254,7 +8189,7 @@ task.spawn(function()
         local stepSkipped = false
         if step.optionalCobalt and CONFIG.SKIP_COBALT_FOR_DIAMOND then
           stepSkipped = true
-        elseif step.pauseForDiamondMask and (not hasDiamondMask) and getItemCount(eggs, "Diamond") >= 5 then
+        elseif step.type == "item" and step.needDiamondMask and (not hasDiamondMask) then
           stepSkipped = true
         elseif step.needViciousBeforeStinger and (not hiveInfo.hasVicious) then
           stepSkipped = true
@@ -8276,6 +8211,7 @@ task.spawn(function()
               if V48.Hive.runSSARoller(statsEvent, hiveInfo, honey) then
                 return
               end
+              break
             end
 
           elseif step.type == "item" then
@@ -8384,7 +8320,7 @@ task.spawn(function()
                 end
               end
 
-              if (step.phase == "early" or CONFIG.STRICT_MIDGAME) and not skipBlock then
+              if (step.phase == "early" or CONFIG.STRICT_MIDGAME or (step.phase == "mid" and not missingMats)) and not skipBlock then
                 break
               end
             end
@@ -8394,6 +8330,10 @@ task.spawn(function()
               if step.needPopStar and not hasPopStar then
                 if not statusShown then
                   fallbackStatus = fallbackStatus or ("Hold " .. tostring(step.target) .. "B for SSA Pop Star (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "/40G)" .. liveBlendTag)
+                end
+              elseif step.needDiamondMask and not hasDiamondMask then
+                if not statusShown then
+                  fallbackStatus = fallbackStatus or ("Hold " .. tostring(step.target) .. "B for Diamond Mask" .. liveBlendTag)
                 end
               else
                 if not statusShown then
