@@ -1,5 +1,5 @@
 -- ==========================================
--- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v54)
+-- BSS MACRO-BLUE PROGRESSION — FULL-LIFECYCLE FINAL (v57)
 -- Set "prog": false and "progblender": false in Atlas JSON
 -- ==========================================
 local CONFIG = {
@@ -15,6 +15,7 @@ local CONFIG = {
   FIX_FIRST_EGG_STUCK     = true,  -- Pure Tween Hive refresh pag stuck sa 1st bee convert
   AUTO_FIELD_UPGRADE      = true,  -- Auto-switch ng Atlas field1 & best fields sa 5/10/15/35 Bees
   SYNC_ATLAS_JSON_FILE    = true,  -- I-save din ang upgraded fields sa Atlas JSON file ng clone
+  SYNC_ATLAS_ADVANCED     = false, -- false = ONLY sync proven 4 field string keys (prevents Atlas live memory/JSON freeze!)
   BUY_GREEN_PLANTERS      = true,  -- Parallel auto-buy ng Green-Arrow Planters
   BUY_SPRINKLERS          = true,  -- Parallel auto-buy ng Sprinklers (Basic -> Supreme Saturator)
   AUTO_BLENDER            = true,  -- Auto-craft ng kulang na materials sa Blender
@@ -30,14 +31,22 @@ local CONFIG = {
   AUTO_DIAMOND_EGG_TICKETS = true, -- Module 3: Ticket Tent Step 4 Diamond Eggs (max 4 pre-30B lid)
   AUTO_STAR_TREAT         = true,  -- Module 3: Ticket Tent Step 5 Star Treats -> Event Bees order
   AUTO_VICIOUS_BEE        = true,  -- Module 3: Claim Vicious Bee (250 Stingers) before Guards
+  AUTO_GUMMY_BEE          = true,  -- Module 3: Auto-claim Gummy Bee (2,500 Gumdrops) via Pure-Remote ToyEvent
+  AUTO_PUPPY_BEE_POST_SSA = true,  -- Module 3: Post-SSA Puppy Bee (500T) after Diamond Mask + 1x SSA
   AUTO_LEVEL_VICIOUS      = true,  -- Module 3: Level Vicious Bee to Lv12 at 35B+ for Coconut Crab
+  AUTO_LEVEL_HIVE         = true,  -- Module 5: Whole-hive Regular Treat leveler (30B->Lv9 .. 45B+Gifted Puppy->Lv15)
   AUTO_GIFTED_BASIC_ROLL  = true,  -- Module 5: BASIC_EGG_MODE roller (35B+, Bubble+Porcelain, >=500M)
   AUTO_GIFTED_29_COLLECT  = true,  -- Module 5: GIFTED_COLLECT_MODE (<40 Gifted Types, >1.3x next queue)
   AUTO_STAR_EGG_HATCH     = true,  -- Module 5: STAR_EGG_GUARD (ONLY hatch at 29/29 active NON_MYTHIC_29)
-  AUTO_FAV_FRUIT_MYTHIC   = true,  -- Module 5: Fav Fruit Mythic gifting (<40 Gifted; Blueberries forbidden pre-Diamond+Coco)
-  AUTO_SSA_ROLL           = true,  -- Module 5: SSA_ROLLER (40+ Gifted Types, 10B/roll -> Pop Star + Blue Pollen%)
+  AUTO_FAV_FRUIT_MYTHIC   = false, -- Disabled in v57 (keeps Regular Treats & Quests intact; ZERO 50-fruit feeding)
+  AUTO_STAR_AMULET_LADDER = true,  -- Module 5: Strict 1-buy-per-tier Star Amulet Ladder (Bronze->Silver->Gold->Diamond->1x Supreme)
+  ONE_ROLL_PER_STAR_AMULET = true, -- true = strictly 1 purchase per tier, NEVER reroll any tier (including Supreme Star Amulet!)
+  AUTO_SSA_ROLL           = true,  -- Module 5: Supreme Star Amulet at 40+ Gifted + Diamond Mask (1x when ONE_ROLL_PER_STAR_AMULET=true)
   AUTO_HIVE_COMP          = true,  -- Module 5: Pre-SSA & Post-SSA unprotected slot hive composition targets
+  AUTO_FREE_DISPENSERS    = true,  -- Clean-account Pure-Remote ToyEvent Dispensers (NO group required!)
   AUTO_QUEST_ROUTING      = true,  -- Module 6: Quest tracking/accept, Black Bear Q35 Diamond Egg cap, Translators & Petals
+  DISCORD_WEBHOOK         = "",    -- Optional 49-bot Discord Webhook URL (empty = disabled)
+  STUCK_ALERT_MIN         = 60,    -- Stuck-bot watchdog alert threshold in minutes
 }
 
 -- 0. STARTER MATERIAL CODES (Walang boost codes)
@@ -94,7 +103,7 @@ local SPECIAL_EMPTY_SLOT_EGGS = {
 
 
 
--- 1. MAIN PROGRESSION (v54 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
+-- 1. MAIN PROGRESSION (v57 Live BSS Verified Recipes & Non-Blocking Material Gates; HARD SKIPS: Honeycomb Belt, Bucko/Riley Guards, Honey/Fire Masks)
 local PROGRESSION = {
   -- [PAGE 2: 0 - 25 BEES (VERIFIED LIVE MATS + NON-BLOCKING MAT GATES)]
   { phase = "early", type = "item", name = "Magnet",         cat = "Collector", slot = "Collector", cost = 5500 },
@@ -152,7 +161,7 @@ local PROGRESSION = {
    blendMinBees = 40, blendNeedBubbleMask = true,
    mats = { BlueExtract = 100, Stinger = 100, Enzymes = 50, Glitter = 25 } },
   { phase = "mid",   type = "bees", target = 43, needDiamondMask = true },
-  { phase = "mid",   type = "ssa_popstar", name = "SSA Pop Star",   minGiftedTypes = 40, cost = 10000000000 },
+  { phase = "mid",   type = "ssa_popstar", name = "Supreme Star Amulet", minGiftedTypes = 40, cost = 10000000000, needDiamondMask = true },
   { phase = "mid",   type = "item", name = "Petal Belt",            cat = "Accessory", slot = "Belt",      cost = 15000000000,
    nonBlockingOnMats = true, blendMinBees = 38, blendNeedBubbleMask = true,
    mats = { SpiritPetal = 1, StarJelly = 25, Glitter = 50, Glue = 100 } },
@@ -186,7 +195,7 @@ local PROGRESSION = {
    mats = { Coconut = 500, TropicalDrink = 1500, PurplePotion = 200, HardWax = 200, RefreshingVial = 3, Turpentine = 3 } },
 }
 
--- 2. PARALLEL PLANTERS (v54 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
+-- 2. PARALLEL PLANTERS (v57 Exact Recipes + Early Soft Wax Guard; Plastic Planter exempt!)
 local GREEN_ARROW_PLANTERS = {
   { minBees = 10, name = "Plastic Planter",   cat = "Planter", cost = 750000,    exemptSoftWaxGuard = true,
    mats = { MagicBean = 3, SoftWax = 1 } },
@@ -204,10 +213,10 @@ local GREEN_ARROW_PLANTERS = {
 
 -- 2B. PARALLEL SPRINKLERS (Exact BSS Sprinkler Builder prices & progression gates; Supreme Saturator after SSA Pop Star + 43B)
 local SPRINKLERS = {
-  { minBees = 15, name = "Basic Sprinkler",       cat = "Accessory", slot = "Sprinkler", cost = 1111111 },
-  { minBees = 25, name = "Silver Soakers",        cat = "Accessory", slot = "Sprinkler", cost = 22222222, needBluePortOHive = true },
-  { minBees = 35, name = "Golden Gushers",        cat = "Accessory", slot = "Sprinkler", cost = 333333333, needPorcelain = true },
-  { minBees = 40, name = "Diamond Drenchers",     cat = "Accessory", slot = "Sprinkler", cost = 4444444444 },
+  { minBees = 15, name = "Basic Sprinkler",       cat = "Accessory", slot = "Sprinkler", cost = 1111111,     needPortOHive = true },
+  { minBees = 25, name = "Silver Soakers",        cat = "Accessory", slot = "Sprinkler", cost = 22222222,    needBluePortOHive = true },
+  { minBees = 35, name = "Golden Gushers",        cat = "Accessory", slot = "Sprinkler", cost = 333333333,   needPorcelain = true, needBubbleMask = true },
+  { minBees = 40, name = "Diamond Drenchers",     cat = "Accessory", slot = "Sprinkler", cost = 4444444444,  needDiamondMask = true },
   { minBees = 43, name = "The Supreme Saturator", cat = "Accessory", slot = "Sprinkler", cost = 55555555555, needPopStar = true },
 }
 
@@ -307,7 +316,7 @@ local BLENDER_SHORT = {
   SuperSmoothie = "Smoothie",
 }
 
--- 4B. CONSOLIDATED v54 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
+-- 4B. CONSOLIDATED v57 MODULE NAMESPACE (1 top-level local; 175/200 total top-level locals!)
 local V48 = {
   BLENDER_HARD_BANS = {
     StarJelly  = true,
@@ -337,7 +346,7 @@ local V48 = {
   MYTHIC_BEES_SET = {
     Fuzzy = true, Buoyant = true, Tadpole = true, Vector = true, Spicy = true, Precise = true,
   },
-  STAR_TREAT_ORDER = { "Tabby", "Festive", "Vicious", "Cobalt", "Gummy", "Photon" },
+  STAR_TREAT_ORDER = { "Tabby", "Festive", "Vicious", "Cobalt", "Puppy", "Gummy", "Photon" },
   PETAL_ORDER      = { "Petal Belt", "Petal Wand", "Wind Shrine" },
   -- Medium #1: Black Bear Diamond Egg finale ("Quest Of Legends") & post-Diamond Egg milestones (avoids Stump/Coconut/1B Star Jelly & Mythic quests)
   BLACK_BEAR_CAP_QUESTS = {
@@ -355,25 +364,37 @@ local V48 = {
     mythinthemaking              = true,
   },
   state = {
-    filledBees          = 0,
-    nextQueueHoneyCost  = 0,
-    hasPopStar          = false,
-    hasPetalBelt        = false,
-    hasPetalWand        = false,
-    buckoQuests         = 0,
-    viciousBuyFails     = 0,
-    viciousDebugDumped  = false,
-    ssaDebugDumped      = false,
-    viciousDiag         = "",
-    lastLiveAtlasSig    = "",
-    lastJsonAtlasSig    = "",
-    cooldowns           = {},
+    gen                  = 0,
+    filledBees           = 0,
+    nextQueueHoneyCost   = 0,
+    hasPopStar           = false,
+    hasAnySSA            = false,
+    starAmuletTier       = 0,
+    amuletStatsReadable  = false,
+    hasPetalBelt         = false,
+    hasPetalWand         = false,
+    buckoQuests          = 0,
+    viciousBuyFails      = 0,
+    ssaDebugDumped       = false,
+    ssaStatsDebugDumped  = false,
+    sprinklerDebugDumped = false,
+    sprinklerPayloads    = nil,
+    hasGummy             = false,
+    gummyBuyFails        = 0,
+    lastHoneyVal         = -1,
+    lastHoneyMoveAt      = 0,
+    viciousDiag          = "",
+    lastLiveAtlasSig     = "",
+    lastJsonAtlasSig     = "",
+    cooldowns            = {},
   },
-  Planters = {},
-  Tickets  = {},
-  Hive     = {},
-  Quests   = {},
-  Atlas    = {},
+  Planters   = {},
+  Tickets    = {},
+  Hive       = {},
+  Quests     = {},
+  Atlas      = {},
+  Dispensers = {},
+  Webhook    = {},
 }
 for _, bName in ipairs(V48.NON_MYTHIC_29) do
   V48.NON_MYTHIC_29_SET[bName] = true
@@ -411,8 +432,8 @@ function V48.isTicketBuyAllowed(itemType)
 end
 
 local env = (getgenv and getgenv()) or _G
-if env.BSS_MACRO_BLUE_PROG_V54_FINAL then return end
-env.BSS_MACRO_BLUE_PROG_V54_FINAL = true
+env.BSS_MACRO_BLUE_PROG_GEN = (tonumber(env.BSS_MACRO_BLUE_PROG_GEN) or 0) + 1
+V48.state.gen = env.BSS_MACRO_BLUE_PROG_GEN
 
 repeat task.wait(1) until game:IsLoaded()
 
@@ -442,8 +463,12 @@ local savedState = {
   lidDiamondEggClaimed = false,
   diamondEggTentSoldOut = false,
   hasPopStar = false,
+  hasAnySSA = false,
+  starAmuletTier = 0,
   translatorsGiven = {},
   petalsUsed = {},
+  dispenserLast = {},
+  notified = {},
 }
 
 local function loadState()
@@ -482,12 +507,27 @@ local function loadState()
         end
         if decoded.hasPopStar == true then
           savedState.hasPopStar = true
+          savedState.hasAnySSA = true
+          savedState.starAmuletTier = math.max(savedState.starAmuletTier or 0, 5)
+        end
+        if decoded.hasAnySSA == true then
+          savedState.hasAnySSA = true
+          savedState.starAmuletTier = math.max(savedState.starAmuletTier or 0, 5)
+        end
+        if type(decoded.starAmuletTier) == "number" and decoded.starAmuletTier > (savedState.starAmuletTier or 0) then
+          savedState.starAmuletTier = math.floor(decoded.starAmuletTier)
         end
         if type(decoded.translatorsGiven) == "table" then
           savedState.translatorsGiven = decoded.translatorsGiven
         end
         if type(decoded.petalsUsed) == "table" then
           savedState.petalsUsed = decoded.petalsUsed
+        end
+        if type(decoded.dispenserLast) == "table" then
+          savedState.dispenserLast = decoded.dispenserLast
+        end
+        if type(decoded.notified) == "table" then
+          savedState.notified = decoded.notified
         end
       end
     end
@@ -1068,45 +1108,12 @@ local function isOtherEggType(normText)
 end
 
 local function introspectBSSForBasicEgg()
-  if introspectionDone then return end
+  if introspectionDone or not CONFIG.ALLOW_SHOP_PAD_FALLBACK then return end
   introspectionDone = true
 
-  local visited = {}
-  local seenPayloads = {}
   local seenToys = {}
-  local seenSlotPayloads = {}
   local seenSlotToys = {}
-  local seenItemPayloads = {}
-  local seenRJPayloads = {}
   local seenRJToys = {}
-
-  local function addPayload(cat, typ)
-    if type(cat) ~= "string" or type(typ) ~= "string" then return end
-    local key = cat .. "|" .. typ
-    if not seenPayloads[key] then
-      seenPayloads[key] = true
-      table.insert(discoveredEggPayloads, { Mute = true, Category = cat, Type = typ })
-    end
-  end
-
-  local function addSlotPayload(cat, typ)
-    if type(cat) ~= "string" or type(typ) ~= "string" then return end
-    local key = cat .. "|" .. typ
-    if not seenSlotPayloads[key] then
-      seenSlotPayloads[key] = true
-      table.insert(discoveredSlotPayloads, { Mute = true, Category = cat, Type = typ })
-    end
-  end
-
-  local function addItemPayload(name, cat, typ)
-    if type(name) ~= "string" or type(cat) ~= "string" or type(typ) ~= "string" then return end
-    local key = name .. "|" .. cat .. "|" .. typ
-    if not seenItemPayloads[key] then
-      seenItemPayloads[key] = true
-      discoveredItemPayloads[name] = discoveredItemPayloads[name] or {}
-      table.insert(discoveredItemPayloads[name], { Category = cat, Type = typ, Amount = 1 })
-    end
-  end
 
   local function addToy(name)
     if type(name) ~= "string" or #name == 0 then return end
@@ -1124,15 +1131,6 @@ local function introspectBSSForBasicEgg()
     end
   end
 
-  local function addRJPayload(cat, typ)
-    if type(cat) ~= "string" or type(typ) ~= "string" then return end
-    local key = cat .. "|" .. typ
-    if not seenRJPayloads[key] then
-      seenRJPayloads[key] = true
-      table.insert(AutoBuyRJ.discoveredPayloads, { Category = cat, Type = typ })
-    end
-  end
-
   local function addRJToy(name)
     if type(name) ~= "string" or #name == 0 then return end
     local ln = normStr(name)
@@ -1143,125 +1141,7 @@ local function introspectBSSForBasicEgg()
     end
   end
 
-  local function scanTable(tbl, keyHint, depth)
-    if type(tbl) ~= "table" or visited[tbl] or depth > 4 then return end
-    visited[tbl] = true
-
-    local lk = normStr(keyHint)
-    local looksBasic = string.find(lk, "basicegg", 1, true)
-      or (lk == "basic" and not isOtherEggType(lk))
-
-    -- Check fields inside this table
-    local tCat = tbl.Category or tbl.ItemCategory or tbl.PackageCategory
-    local tType = tbl.Type or tbl.ItemType or tbl.EggType or tbl.Name
-    local looksSlot = string.find(lk, "hiveslot", 1, true) ~= nil
-
-    if type(tType) == "string" then
-      local nt = normStr(tType)
-      if (nt == "basic" or string.find(nt, "basicegg", 1, true)) and not isOtherEggType(nt) then
-        looksBasic = true
-        if type(tCat) == "string" then
-          addPayload(tCat, tType)
-        end
-      elseif string.find(nt, "hiveslot", 1, true) then
-        looksSlot = true
-        if type(tCat) == "string" then
-          addSlotPayload(tCat, tType)
-        end
-      elseif (nt == "royaljelly" or nt == "royaljellydispenser") and not string.find(nt, "star", 1, true) then
-        if type(tCat) == "string" then
-          addRJPayload(tCat, tType)
-        end
-        for _, fk in ipairs({ "Pos", "Position", "CFrame", "Pad", "Platform", "Part", "Location" }) do
-          local v = tbl[fk]
-          if typeof(v) == "Vector3" and v.Y >= 15 and v.Y <= 125 then
-            table.insert(AutoBuyRJ.discoveredPositions, { cf = CFrame.new(v.X, v.Y + 3.0, v.Z), name = tostring(keyHint or "RS_RJPos") })
-          elseif typeof(v) == "CFrame" and v.Position.Y >= 15 and v.Position.Y <= 125 then
-            local p = v.Position
-            table.insert(AutoBuyRJ.discoveredPositions, { cf = CFrame.new(p.X, p.Y + 3.0, p.Z), name = tostring(keyHint or "RS_RJCF") })
-          elseif typeof(v) == "Instance" and v:IsA("BasePart") and v.Position.Y >= 15 and v.Position.Y <= 125 then
-            table.insert(AutoBuyRJ.discoveredPositions, { cf = getPartStandCFrame(v), name = tostring(keyHint or v.Name) })
-          end
-        end
-      elseif type(tCat) == "string" then
-        addItemPayload(tType, tCat, tType)
-      end
-    end
-
-    if looksSlot then
-      if type(tCat) == "string" and type(tType) == "string" then
-        addSlotPayload(tCat, tType)
-      end
-      if type(keyHint) == "string" and string.find(normStr(keyHint), "slot", 1, true) then
-        addSlotToy(keyHint)
-      end
-      for _, fk in ipairs({ "Pos", "Position", "CFrame", "Pad", "Platform", "Part", "Location" }) do
-        local v = tbl[fk]
-        if typeof(v) == "Vector3" and v.Y > 140 then
-          table.insert(discoveredSlotPositions, { cf = CFrame.new(v.X, v.Y + 3.2, v.Z), name = tostring(keyHint or "RS_SlotPos") })
-        elseif typeof(v) == "CFrame" and v.Position.Y > 140 then
-          local p = v.Position
-          table.insert(discoveredSlotPositions, { cf = CFrame.new(p.X, p.Y + 3.2, p.Z), name = tostring(keyHint or "RS_SlotCF") })
-        elseif typeof(v) == "Instance" and v:IsA("BasePart") and v.Position.Y > 140 then
-          table.insert(discoveredSlotPositions, { cf = getPartStandCFrame(v), name = tostring(keyHint or v.Name) })
-        end
-      end
-    end
-
-    if looksBasic then
-      if type(tCat) == "string" and type(tType) == "string" then
-        addPayload(tCat, tType)
-      end
-      if type(keyHint) == "string" and string.find(normStr(keyHint), "egg", 1, true) then
-        addToy(keyHint)
-      end
-      for _, fk in ipairs({ "Pos", "Position", "CFrame", "Pad", "Platform", "Part", "Location" }) do
-        local v = tbl[fk]
-        if typeof(v) == "Vector3" and v.Y > 0 and v.Y < 40 then
-          table.insert(discoveredEggPositions, { cf = CFrame.new(v.X, v.Y + 3.2, v.Z), name = tostring(keyHint or "RS_Pos") })
-        elseif typeof(v) == "CFrame" and v.Position.Y > 0 and v.Position.Y < 40 then
-          local p = v.Position
-          table.insert(discoveredEggPositions, { cf = CFrame.new(p.X, p.Y + 3.2, p.Z), name = tostring(keyHint or "RS_CF") })
-        elseif typeof(v) == "Instance" and v:IsA("BasePart") then
-          table.insert(discoveredEggPositions, { cf = getPartStandCFrame(v), name = tostring(keyHint or v.Name) })
-        end
-      end
-    end
-
-    local count = 0
-    for k, v in pairs(tbl) do
-      count = count + 1
-      if count > 150 then break end
-      if type(v) == "table" then
-        scanTable(v, tostring(k), depth + 1)
-      end
-    end
-  end
-
-  -- Safe require on relevant ReplicatedStorage ModuleScripts
-  pcall(function()
-    for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-      if obj:IsA("ModuleScript") then
-        local ln = normStr(obj.Name)
-        if string.find(ln, "shop", 1, true)
-          or string.find(ln, "itempackage", 1, true)
-          or string.find(ln, "activat", 1, true)
-          or string.find(ln, "egg", 1, true)
-          or string.find(ln, "toy", 1, true)
-          or string.find(ln, "dispenser", 1, true)
-          or string.find(ln, "hive", 1, true)
-          or string.find(ln, "slot", 1, true)
-          or string.find(ln, "purchase", 1, true) then
-          local okReq, mod = pcall(require, obj)
-          if okReq and type(mod) == "table" then
-            scanTable(mod, obj.Name, 0)
-          end
-        end
-      end
-    end
-  end)
-
-  -- Check workspace.Toys and workspace.Shops for any Basic Egg / Hive Slot toy name
+  -- Safe workspace child-name scan only (ZERO ReplicatedStorage require() hangs!)
   for _, folderName in ipairs({ "Toys", "Shops", "Activatables" }) do
     local f = workspace:FindFirstChild(folderName)
     if f then
@@ -1276,42 +1156,6 @@ local function introspectBSSForBasicEgg()
         end
       end
     end
-  end
-
-  -- Fast bounded scan of getgc(true) for BSS client HiveSlot shop/activatable tables (exact Cat/Type + Floor Pos!)
-  if getgc then
-    pcall(function()
-      local checked = 0
-      for _, obj in ipairs(getgc(true)) do
-        if type(obj) == "table" then
-          checked = checked + 1
-          if checked > 25000 then break end
-
-          local okT, tVal = pcall(rawget, obj, "Type")
-          local okN, nVal = pcall(rawget, obj, "Name")
-          local okC, cVal = pcall(rawget, obj, "Category")
-          local tag = (okT and type(tVal) == "string" and tVal) or (okN and type(nVal) == "string" and nVal) or nil
-          if tag and string.find(normStr(tag), "hiveslot", 1, true) then
-            if okC and type(cVal) == "string" then
-              addSlotPayload(cVal, tag)
-            end
-            for _, pk in ipairs({ "Pos", "Position", "PadPos", "CFrame", "Pad", "Platform", "Circle", "Part" }) do
-              local okP, pv = pcall(rawget, obj, pk)
-              if okP and pv ~= nil then
-                if typeof(pv) == "Vector3" and pv.Y >= 150 and pv.Y <= 220 then
-                  table.insert(discoveredSlotPositions, { cf = CFrame.new(pv.X, pv.Y + 3.0, pv.Z), name = "GC_SlotPos" })
-                elseif typeof(pv) == "CFrame" and pv.Position.Y >= 150 and pv.Position.Y <= 220 then
-                  local p = pv.Position
-                  table.insert(discoveredSlotPositions, { cf = CFrame.new(p.X, p.Y + 3.0, p.Z), name = "GC_SlotCF" })
-                elseif typeof(pv) == "Instance" and pv:IsA("BasePart") and pv.Position.Y >= 150 and pv.Position.Y <= 220 then
-                  table.insert(discoveredSlotPositions, { cf = getPartStandCFrame(pv), name = "GC_" .. pv.Name })
-                end
-              end
-            end
-          end
-        end
-      end
-    end)
   end
 end
 
@@ -1624,7 +1468,7 @@ local function dumpSlotDebugOnce(lastReply, lastBtn, targetObj)
   slotDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v54 HIVE SLOT DEBUG ===",
+      "=== CUSTOM_PROG v57 HIVE SLOT DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredSlotPayloads: " .. tostring(#discoveredSlotPayloads),
@@ -1649,7 +1493,7 @@ local function dumpEggDebugOnce(lastReply, lastBtn)
   debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v54 DEBUG ===",
+      "=== CUSTOM_PROG v57 DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#discoveredEggPayloads),
@@ -2163,7 +2007,7 @@ local function dumpRJDebugOnce(stats, x, y, cell, reason, hatchEvent)
   rjDebugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v54 RJ DEBUG ===",
+      "=== CUSTOM_PROG v57 RJ DEBUG ===",
       "Reason: " .. tostring(reason or "UnverifiedGifted"),
       "Cell: (" .. tostring(x) .. "," .. tostring(y) .. ") Name=" .. tostring(cell and cell.Name or "nil"),
       "HatchEvent: " .. tostring(hatchEvent and (hatchEvent.Name .. " [" .. hatchEvent.ClassName .. "]") or "nil"),
@@ -2639,7 +2483,13 @@ local function getReserve(stats, ing, protectedMats, filledBees)
       baseRes = 0
     end
   elseif ing == "Gumdrops" then
-    baseRes = hasOwnedItem(stats, "Candy Planter", "Planter") and 0 or 30
+    if not hasOwnedItem(stats, "Candy Planter", "Planter") then
+      baseRes = 30
+    elseif bees >= 20 and not V48.state.hasGummy then
+      baseRes = 2500
+    else
+      baseRes = 0
+    end
   elseif ing == "Strawberry" then
     baseRes = hasOwnedItem(stats, "Elite Red Guard", "Accessory", "RightGuard") and 0 or 50
   elseif ing == "Coconut" then
@@ -2934,17 +2784,38 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
     table.insert(attempts, { Mute = true, Category = "Glider",    Type = itemName })
     table.insert(attempts, { Mute = true, Category = "Accessory", Type = noSpace })
   elseif slot == "Sprinkler" then
-    table.insert(attempts, { Category = "Accessory",  Type = itemName, Amount = 1 })
-    table.insert(attempts, { Category = "Sprinkler",  Type = itemName, Amount = 1 })
-    table.insert(attempts, { Category = "Sprinkler",  Type = noSpace,  Amount = 1 })
-    table.insert(attempts, { Category = "Accessory",  Type = noSpace,  Amount = 1 })
-    table.insert(attempts, { Category = "Sprinklers", Type = itemName, Amount = 1 })
-    table.insert(attempts, { Category = "Tool",       Type = itemName, Amount = 1 })
-    table.insert(attempts, { Category = "Eggs",       Type = noSpace,  Amount = 1 })
-    table.insert(attempts, { Mute = true, Category = "Accessory", Type = itemName })
+    local seenSp = {}
+    local function pushSp(p)
+      if type(p) ~= "table" or type(p.Category) ~= "string" or type(p.Type) ~= "string" then return end
+      local k = p.Category .. "|" .. p.Type .. "|" .. tostring(p.Amount or "") .. "|" .. tostring(p.Mute == true)
+      if not seenSp[k] then
+        seenSp[k] = true
+        table.insert(attempts, p)
+      end
+    end
+    local gcSp = V48.findSprinklerPayloads and V48.findSprinklerPayloads(itemName) or nil
+    if type(gcSp) == "table" then
+      for _, p in ipairs(gcSp) do pushSp(p) end
+    end
+    local shortMap = {
+      ["Basic Sprinkler"]       = "Basic",
+      ["Silver Soakers"]        = "Silver",
+      ["Golden Gushers"]        = "Golden",
+      ["Diamond Drenchers"]     = "Diamond",
+      ["The Supreme Saturator"] = "Supreme",
+    }
+    local typeVariants = { itemName, noSpace }
+    if shortMap[itemName] then table.insert(typeVariants, shortMap[itemName]) end
     if itemName == "The Supreme Saturator" then
-      table.insert(attempts, { Category = "Accessory", Type = "Supreme Saturator", Amount = 1 })
-      table.insert(attempts, { Category = "Sprinkler", Type = "Supreme Saturator", Amount = 1 })
+      table.insert(typeVariants, "Supreme Saturator")
+      table.insert(typeVariants, "SupremeSaturator")
+    end
+    local cats = { "Accessory", "Sprinkler", "Tool", "Eggs" }
+    for _, c in ipairs(cats) do
+      for _, t in ipairs(typeVariants) do
+        pushSp({ Category = c, Type = t, Amount = 1 })
+        pushSp({ Mute = true, Category = c, Type = t })
+      end
     end
   elseif cat == "Container" then
     table.insert(attempts, { Category = "Accessory", Type = itemName, Amount = 1 })
@@ -2973,6 +2844,7 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
 
   local lastReply = ""
   local badgeLocked = false
+  local notAfford = false
   for _, payload in ipairs(attempts) do
     local okCall, res = pcall(function()
       return itemEvent:InvokeServer("Purchase", payload)
@@ -2992,6 +2864,7 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
         break
       end
       if string.find(lres, "not enough", 1, true) or string.find(lres, "afford", 1, true) then
+        notAfford = true
         break
       end
     end
@@ -3012,6 +2885,15 @@ local function buyItem(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
         return true
       end
     end
+  end
+
+  if slot == "Sprinkler" and (not badgeLocked) and (not notAfford) and (not V48.state.sprinklerDebugDumped) and writefile then
+    V48.state.sprinklerDebugDumped = true
+    pcall(writefile, "CUSTOM_PROG_SPRINKLER_DEBUG.txt",
+      "=== CUSTOM_PROG v57 SPRINKLER DEBUG ===\nItem: " .. tostring(itemName)
+      .. "\nAttempts: " .. tostring(#attempts)
+      .. "\nLastReply: " .. tostring(lastReply ~= "" and lastReply or "(nil)")
+      .. "\nBeforeHoney: " .. tostring(beforeHoney))
   end
 
   if lastReply ~= "" then
@@ -3506,7 +3388,7 @@ function MTopShopUI.dumpShopGuiTree(shopFrame, tag, buyBtn)
   if slotDebugDumped or not writefile then return end
   slotDebugDumped = true
   pcall(function()
-    local lines = { "=== CUSTOM_PROG v54 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
+    local lines = { "=== CUSTOM_PROG v57 MTOP SHOP UI DEBUG ===", "Tag: " .. tostring(tag) }
     local getUpv = (debug and debug.getupvalues) or getupvalues
     local getCon = (debug and debug.getconstants) or getconstants
     if buyBtn then
@@ -4349,7 +4231,7 @@ function AutoBuyRJ.dumpDebugOnce(lastReply, lastBtn)
   AutoBuyRJ.debugDumped = true
   pcall(function()
     local lines = {
-      "=== CUSTOM_PROG v54 AUTO-BUY RJ DEBUG ===",
+      "=== CUSTOM_PROG v57 AUTO-BUY RJ DEBUG ===",
       "LastRemoteReply: " .. tostring(lastReply),
       "LastActivateBtn: " .. tostring(lastBtn),
       "DiscoveredPayloads: " .. tostring(#AutoBuyRJ.discoveredPayloads),
@@ -5972,6 +5854,7 @@ local atlasLiveCache = {
   combat    = {},
   collect   = {},
   planters  = {},
+  locked    = false,
   lastScan  = 0,
 }
 local lastSyncedFieldTier = -1
@@ -5988,11 +5871,12 @@ local function getFieldTierForBees(beeCount)
 end
 
 local function scanAtlasLiveTables()
-  local now = os.time()
-  if (#atlasLiveCache.autofarm > 0 and #atlasLiveCache.autoquest > 0 and (now - atlasLiveCache.lastScan) < 45) then
+  if atlasLiveCache.locked then
     return true
   end
-  if (now - atlasLiveCache.lastScan) < 12 then
+
+  local now = os.time()
+  if (now - atlasLiveCache.lastScan) < 60 then
     return (#atlasLiveCache.autofarm > 0 or #atlasLiveCache.autoquest > 0)
   end
   atlasLiveCache.lastScan = now
@@ -6036,38 +5920,43 @@ local function scanAtlasLiveTables()
       end
     end
 
-    -- Atlas combat / mob / boss toggle table
-    local okKb, kb = pcall(rawget, t, "kingbeetle")
-    local okTb, tb = pcall(rawget, t, "tunnelbear")
-    local okCc, cc = pcall(rawget, t, "coconutcrab")
-    local okLb, lb = pcall(rawget, t, "ladybug")
-    if (okKb and kb ~= nil and okTb and tb ~= nil) or (okCc and cc ~= nil and okLb and lb ~= nil) then
-      pushUnique(atlasLiveCache.combat, t)
-      return
-    end
+    if CONFIG.SYNC_ATLAS_ADVANCED then
+      -- Atlas combat / mob / boss toggle table
+      local okKb, kb = pcall(rawget, t, "kingbeetle")
+      local okTb, tb = pcall(rawget, t, "tunnelbear")
+      local okCc, cc = pcall(rawget, t, "coconutcrab")
+      local okLb, lb = pcall(rawget, t, "ladybug")
+      if (okKb and kb ~= nil and okTb and tb ~= nil) or (okCc and cc ~= nil and okLb and lb ~= nil) then
+        pushUnique(atlasLiveCache.combat, t)
+        return
+      end
 
-    -- Atlas dispenser / collect table
-    local okWc, wc = pcall(rawget, t, "wealthclock")
-    local okGd, gd = pcall(rawget, t, "gluedispenser")
-    local okBd, bd = pcall(rawget, t, "blueberrydispenser")
-    if (okWc and wc ~= nil) and ((okGd and gd ~= nil) or (okBd and bd ~= nil)) then
-      pushUnique(atlasLiveCache.collect, t)
-      return
-    end
+      -- Atlas dispenser / collect table
+      local okWc, wc = pcall(rawget, t, "wealthclock")
+      local okGd, gd = pcall(rawget, t, "gluedispenser")
+      local okBd, bd = pcall(rawget, t, "blueberrydispenser")
+      if (okWc and wc ~= nil) and ((okGd and gd ~= nil) or (okBd and bd ~= nil)) then
+        pushUnique(atlasLiveCache.collect, t)
+        return
+      end
 
-    -- Atlas planter config table
-    local okP1, p1 = pcall(rawget, t, "planter1")
-    local okPf1, pf1 = pcall(rawget, t, "planterfield1")
-    if (okP1 and p1 ~= nil) or (okPf1 and pf1 ~= nil) then
-      pushUnique(atlasLiveCache.planters, t)
+      -- Atlas planter config table
+      local okP1, p1 = pcall(rawget, t, "planter1")
+      local okPf1, pf1 = pcall(rawget, t, "planterfield1")
+      if (okP1 and p1 ~= nil) or (okPf1 and pf1 ~= nil) then
+        pushUnique(atlasLiveCache.planters, t)
+      end
     end
   end
 
-  -- 1. Check getgc(true) (Atlas live config tables in memory)
+  -- 1. Bounded getgc(true) scan (capped at 25,000 tables + 60s retry cooldown; locked once autofarm + autoquest found!)
   if getgc then
     pcall(function()
+      local checked = 0
       for _, obj in ipairs(getgc(true)) do
         if type(obj) == "table" then
+          checked = checked + 1
+          if checked > 25000 then break end
           inspectTable(obj)
         end
       end
@@ -6078,13 +5967,16 @@ local function scanAtlasLiveTables()
   local roots = {}
   if getgenv then local g = getgenv(); if type(g) == "table" then table.insert(roots, g) end end
   if type(_G) == "table" then table.insert(roots, _G) end
+  local subKeys = CONFIG.SYNC_ATLAS_ADVANCED
+    and { "autofarm", "autoquest", "rbc", "combat", "mobs", "bosses", "collect", "dispensers", "planters", "planter" }
+    or { "autofarm", "autoquest", "rbc" }
   for _, root in ipairs(roots) do
     if type(root) == "table" then
       pcall(function()
         for _, v in pairs(root) do
           if type(v) == "table" then
             inspectTable(v)
-            for _, subKey in ipairs({ "autofarm", "autoquest", "rbc", "combat", "mobs", "bosses", "collect", "dispensers", "planters", "planter" }) do
+            for _, subKey in ipairs(subKeys) do
               local okSub, sub = pcall(rawget, v, subKey)
               if okSub and type(sub) == "table" then
                 inspectTable(sub)
@@ -6094,6 +5986,11 @@ local function scanAtlasLiveTables()
         end
       end)
     end
+  end
+
+  if #atlasLiveCache.autofarm > 0 and #atlasLiveCache.autoquest > 0 then
+    atlasLiveCache.locked = true
+    return true
   end
 
   return (#atlasLiveCache.autofarm > 0 or #atlasLiveCache.autoquest > 0)
@@ -6111,7 +6008,8 @@ local function syncAtlasJsonFiles(tier, extraSync)
     if type(tbl) ~= "table" or val == nil then return false end
     local mod = false
     for _, k in ipairs(keyList) do
-      if tbl[k] ~= nil and tbl[k] ~= val then
+      local cur = tbl[k]
+      if cur ~= nil and type(cur) == type(val) and cur ~= val then
         tbl[k] = val
         mod = true
       end
@@ -6159,62 +6057,64 @@ local function syncAtlasJsonFiles(tier, extraSync)
               local data = HttpService:JSONDecode(raw)
               if type(data) == "table" and type(data.autofarm) == "table" and type(data.autoquest) == "table" then
                 local changed = false
-                local targetField = (extraSync and extraSync.field1) or tier.field1
-                if data.autofarm.field1 ~= targetField then
+                local targetField = (CONFIG.SYNC_ATLAS_ADVANCED and extraSync and type(extraSync.field1) == "string") and extraSync.field1 or tier.field1
+                if type(data.autofarm.field1) == "string" and data.autofarm.field1 ~= targetField then
                   data.autofarm.field1 = targetField
                   changed = true
                 end
-                if extraSync then
-                  if setIfKeyExists(data.autofarm, { "convertat", "convertpct", "convertpercent", "bagpercent" }, extraSync.convertPct) then changed = true end
-                  if setIfKeyExists(data.autofarm, { "maxgather", "maxgathertime", "gathermins", "maxgathermin", "timeinfield" }, extraSync.maxGatherMin) then changed = true end
-                  if extraSync.anchor and setIfKeyExists(data.autofarm, { "anchor", "fieldanchor", "startlocation", "driftcorner" }, extraSync.anchor) then changed = true end
-                end
-                if data.autoquest.bestbluefield ~= tier.blue then
+                if type(data.autoquest.bestbluefield) == "string" and data.autoquest.bestbluefield ~= tier.blue then
                   data.autoquest.bestbluefield = tier.blue
                   changed = true
                 end
-                if data.autoquest.bestredfield ~= tier.red then
+                if type(data.autoquest.bestredfield) == "string" and data.autoquest.bestredfield ~= tier.red then
                   data.autoquest.bestredfield = tier.red
                   changed = true
                 end
-                if data.autoquest.bestwhitefield ~= tier.white then
+                if type(data.autoquest.bestwhitefield) == "string" and data.autoquest.bestwhitefield ~= tier.white then
                   data.autoquest.bestwhitefield = tier.white
                   changed = true
                 end
-                if extraSync and type(extraSync.quests) == "table" then
-                  for qk, qv in pairs(extraSync.quests) do
-                    if data.autoquest[qk] ~= nil and data.autoquest[qk] ~= qv then
-                      data.autoquest[qk] = qv
-                      changed = true
+                if type(data.rbc) == "table" then
+                  if type(data.rbc.bestbluefield) == "string" and data.rbc.bestbluefield ~= tier.blue then data.rbc.bestbluefield = tier.blue; changed = true end
+                  if type(data.rbc.bestredfield) == "string" and data.rbc.bestredfield ~= tier.red then data.rbc.bestredfield = tier.red; changed = true end
+                  if type(data.rbc.bestwhitefield) == "string" and data.rbc.bestwhitefield ~= tier.white then data.rbc.bestwhitefield = tier.white; changed = true end
+                end
+                if CONFIG.SYNC_ATLAS_ADVANCED and extraSync then
+                  if setIfKeyExists(data.autofarm, { "convertat", "convertpct", "convertpercent", "bagpercent" }, extraSync.convertPct) then changed = true end
+                  if setIfKeyExists(data.autofarm, { "maxgather", "maxgathertime", "gathermins", "maxgathermin", "timeinfield" }, extraSync.maxGatherMin) then changed = true end
+                  if extraSync.anchor and setIfKeyExists(data.autofarm, { "anchor", "fieldanchor", "startlocation", "driftcorner" }, extraSync.anchor) then changed = true end
+                  if type(extraSync.quests) == "table" then
+                    for qk, qv in pairs(extraSync.quests) do
+                      local curQ = data.autoquest[qk]
+                      if curQ ~= nil and type(curQ) == type(qv) and curQ ~= qv then
+                        data.autoquest[qk] = qv
+                        changed = true
+                      end
                     end
                   end
-                end
-                if type(data.rbc) == "table" then
-                  if data.rbc.bestbluefield ~= tier.blue then data.rbc.bestbluefield = tier.blue; changed = true end
-                  if data.rbc.bestredfield ~= tier.red then data.rbc.bestredfield = tier.red; changed = true end
-                  if data.rbc.bestwhitefield ~= tier.white then data.rbc.bestwhitefield = tier.white; changed = true end
-                end
-                if extraSync and type(extraSync.toggles) == "table" then
-                  for _, secName in ipairs({ "combat", "mobs", "bosses", "collect", "dispensers", "autofarm", "autoquest" }) do
-                    local sec = data[secName]
-                    if type(sec) == "table" then
-                      for tk, tv in pairs(extraSync.toggles) do
-                        if sec[tk] ~= nil and sec[tk] ~= tv then
-                          sec[tk] = tv
-                          changed = true
+                  if type(extraSync.toggles) == "table" then
+                    for _, secName in ipairs({ "combat", "mobs", "bosses", "collect", "dispensers", "autofarm", "autoquest" }) do
+                      local sec = data[secName]
+                      if type(sec) == "table" then
+                        for tk, tv in pairs(extraSync.toggles) do
+                          local curT = sec[tk]
+                          if curT ~= nil and type(curT) == type(tv) and curT ~= tv then
+                            sec[tk] = tv
+                            changed = true
+                          end
                         end
                       end
                     end
                   end
-                end
-                if extraSync and type(extraSync.planterSlots) == "table" then
-                  local pSec = data.planters or data.planter
-                  if type(pSec) == "table" then
-                    for idx, ps in ipairs(extraSync.planterSlots) do
-                      local pk = "planter" .. tostring(idx)
-                      local fk = "planterfield" .. tostring(idx)
-                      if pSec[pk] ~= nil and pSec[pk] ~= ps.planter then pSec[pk] = ps.planter; changed = true end
-                      if pSec[fk] ~= nil and pSec[fk] ~= ps.field then pSec[fk] = ps.field; changed = true end
+                  if type(extraSync.planterSlots) == "table" then
+                    local pSec = data.planters or data.planter
+                    if type(pSec) == "table" then
+                      for idx, ps in ipairs(extraSync.planterSlots) do
+                        local pk = "planter" .. tostring(idx)
+                        local fk = "planterfield" .. tostring(idx)
+                        if pSec[pk] ~= nil and type(pSec[pk]) == type(ps.planter) and pSec[pk] ~= ps.planter then pSec[pk] = ps.planter; changed = true end
+                        if pSec[fk] ~= nil and type(pSec[fk]) == type(ps.field) and pSec[fk] ~= ps.field then pSec[fk] = ps.field; changed = true end
+                      end
                     end
                   end
                 end
@@ -6244,7 +6144,7 @@ local function syncAtlasFieldsForBees(filledBees, extraSync)
     local mod = false
     for _, k in ipairs(keyList) do
       local okG, cur = pcall(rawget, tbl, k)
-      if okG and cur ~= nil and cur ~= val then
+      if okG and cur ~= nil and type(cur) == type(val) and cur ~= val then
         pcall(function() tbl[k] = val end)
         mod = true
       end
@@ -6252,39 +6152,31 @@ local function syncAtlasFieldsForBees(filledBees, extraSync)
     return mod
   end
 
-  -- 1. Live Atlas memory update (instant, no rejoin needed!)
+  -- 1. Live Atlas memory update (default SYNC_ATLAS_ADVANCED=false -> ONLY the 4 proven string field keys!)
   local liveFound = scanAtlasLiveTables()
   local liveChanged = false
-  local targetField = (extraSync and extraSync.field1) or tier.field1
+  local targetField = (CONFIG.SYNC_ATLAS_ADVANCED and extraSync and type(extraSync.field1) == "string") and extraSync.field1 or tier.field1
   if liveFound then
     for _, af in ipairs(atlasLiveCache.autofarm) do
-      if rawget(af, "field1") ~= targetField then
+      local okF1, curF1 = pcall(rawget, af, "field1")
+      if okF1 and type(curF1) == "string" and curF1 ~= targetField then
         pcall(function() af.field1 = targetField end)
         liveChanged = true
       end
-      if extraSync then
+      if CONFIG.SYNC_ATLAS_ADVANCED and extraSync then
         if setLiveIfExists(af, { "convertat", "convertpct", "convertpercent", "bagpercent" }, extraSync.convertPct) then liveChanged = true end
         if setLiveIfExists(af, { "maxgather", "maxgathertime", "gathermins", "maxgathermin", "timeinfield" }, extraSync.maxGatherMin) then liveChanged = true end
         if extraSync.anchor and setLiveIfExists(af, { "anchor", "fieldanchor", "startlocation", "driftcorner" }, extraSync.anchor) then liveChanged = true end
       end
     end
     for _, aq in ipairs(atlasLiveCache.autoquest) do
-      if rawget(aq, "bestbluefield") ~= tier.blue then
-        pcall(function() aq.bestbluefield = tier.blue end)
-        liveChanged = true
-      end
-      if rawget(aq, "bestredfield") ~= tier.red then
-        pcall(function() aq.bestredfield = tier.red end)
-        liveChanged = true
-      end
-      if rawget(aq, "bestwhitefield") ~= tier.white then
-        pcall(function() aq.bestwhitefield = tier.white end)
-        liveChanged = true
-      end
-      if extraSync and type(extraSync.quests) == "table" then
+      if setLiveIfExists(aq, { "bestbluefield" }, tier.blue) then liveChanged = true end
+      if setLiveIfExists(aq, { "bestredfield" }, tier.red) then liveChanged = true end
+      if setLiveIfExists(aq, { "bestwhitefield" }, tier.white) then liveChanged = true end
+      if CONFIG.SYNC_ATLAS_ADVANCED and extraSync and type(extraSync.quests) == "table" then
         for qk, qv in pairs(extraSync.quests) do
           local okQ, curQ = pcall(rawget, aq, qk)
-          if okQ and curQ ~= nil and curQ ~= qv then
+          if okQ and curQ ~= nil and type(curQ) == type(qv) and curQ ~= qv then
             pcall(function() aq[qk] = qv end)
             liveChanged = true
           end
@@ -6292,43 +6184,43 @@ local function syncAtlasFieldsForBees(filledBees, extraSync)
       end
     end
     for _, rbc in ipairs(atlasLiveCache.rbc) do
-      pcall(function()
-        rbc.bestbluefield = tier.blue
-        rbc.bestredfield = tier.red
-        rbc.bestwhitefield = tier.white
-      end)
+      setLiveIfExists(rbc, { "bestbluefield" }, tier.blue)
+      setLiveIfExists(rbc, { "bestredfield" }, tier.red)
+      setLiveIfExists(rbc, { "bestwhitefield" }, tier.white)
     end
-    if extraSync and type(extraSync.toggles) == "table" then
-      for _, group in ipairs({ atlasLiveCache.combat, atlasLiveCache.collect, atlasLiveCache.autofarm }) do
-        for _, tbl in ipairs(group) do
-          for tk, tv in pairs(extraSync.toggles) do
-            local okT, curT = pcall(rawget, tbl, tk)
-            if okT and curT ~= nil and curT ~= tv then
-              pcall(function() tbl[tk] = tv end)
-              liveChanged = true
+    if CONFIG.SYNC_ATLAS_ADVANCED and extraSync then
+      if type(extraSync.toggles) == "table" then
+        for _, group in ipairs({ atlasLiveCache.combat, atlasLiveCache.collect, atlasLiveCache.autofarm }) do
+          for _, tbl in ipairs(group) do
+            for tk, tv in pairs(extraSync.toggles) do
+              local okT, curT = pcall(rawget, tbl, tk)
+              if okT and curT ~= nil and type(curT) == type(tv) and curT ~= tv then
+                pcall(function() tbl[tk] = tv end)
+                liveChanged = true
+              end
             end
           end
         end
       end
-    end
-    if extraSync and type(extraSync.planterSlots) == "table" then
-      for _, pTbl in ipairs(atlasLiveCache.planters) do
-        for idx, ps in ipairs(extraSync.planterSlots) do
-          setLiveIfExists(pTbl, { "planter" .. tostring(idx) }, ps.planter)
-          setLiveIfExists(pTbl, { "planterfield" .. tostring(idx) }, ps.field)
+      if type(extraSync.planterSlots) == "table" then
+        for _, pTbl in ipairs(atlasLiveCache.planters) do
+          for idx, ps in ipairs(extraSync.planterSlots) do
+            setLiveIfExists(pTbl, { "planter" .. tostring(idx) }, ps.planter)
+            setLiveIfExists(pTbl, { "planterfield" .. tostring(idx) }, ps.field)
+          end
         end
       end
     end
   end
 
-  -- 2. Saved Atlas JSON update (Medium #3: split liveSig vs persistent jsonSig -> zero 49-clone disk churn on player join/leave!)
-  local liveSig = (extraSync and extraSync.liveSig) or tostring(tier.minBees)
-  local jsonSig = (extraSync and extraSync.jsonSig) or tostring(tier.minBees)
+  -- 2. Saved Atlas JSON update (only syncs tier key when SYNC_ATLAS_ADVANCED=false -> zero unwanted JSON mutations!)
+  local liveSig = (CONFIG.SYNC_ATLAS_ADVANCED and extraSync and extraSync.liveSig) or tostring(tier.minBees)
+  local jsonSig = (CONFIG.SYNC_ATLAS_ADVANCED and extraSync and extraSync.jsonSig) or tostring(tier.minBees)
   local jsonChanged = false
   if lastJsonSyncedTier ~= tier.minBees or V48.state.lastJsonAtlasSig ~= jsonSig then
     lastJsonSyncedTier = tier.minBees
     V48.state.lastJsonAtlasSig = jsonSig
-    jsonChanged = syncAtlasJsonFiles(tier, extraSync)
+    jsonChanged = syncAtlasJsonFiles(tier, CONFIG.SYNC_ATLAS_ADVANCED and extraSync or nil)
   end
 
   if (liveChanged or jsonChanged) and (lastSyncedFieldTier ~= tier.minBees or V48.state.lastLiveAtlasSig ~= liveSig) then
@@ -6411,13 +6303,60 @@ end
 
 
 -- ==========================================
--- v54 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
+-- v57 MODULES 2, 3, 5 & 6 CONTROLLERS (ZERO TOP-LEVEL LOCALS ADDED!)
 -- ==========================================
 function V48.cooldownReady(key, sec)
   local now = os.time()
   if (V48.state.cooldowns[key] or 0) > now then return false end
   V48.state.cooldowns[key] = now + (sec or 30)
   return true
+end
+
+-- v57 Bounded 1-time GC lookup (capped at 35,000 tables) for exact BSS Sprinkler { Category, Type } payloads
+function V48.findSprinklerPayloads(itemName)
+  if V48.state.sprinklerPayloads == nil then
+    local map = {}
+    local spKeywords = { "basicsprinkler", "silversoakers", "goldengushers", "diamonddrenchers", "supremesaturator", "thesupremesaturator" }
+    if getgc then
+      pcall(function()
+        local checked = 0
+        for _, obj in ipairs(getgc(true)) do
+          if type(obj) == "table" then
+            checked = checked + 1
+            if checked > 35000 then break end
+            local okC, cVal = pcall(rawget, obj, "Category")
+            local okT, tVal = pcall(rawget, obj, "Type")
+            local okN, nVal = pcall(rawget, obj, "Name")
+            if okC and type(cVal) == "string" and (okT and type(tVal) == "string" or okN and type(nVal) == "string") then
+              local probe = normStr(tostring(nVal or "") .. " " .. tostring(tVal or "") .. " " .. tostring(cVal))
+              local matchedKey = nil
+              for _, kw in ipairs(spKeywords) do
+                if string.find(probe, kw, 1, true) then
+                  matchedKey = kw
+                  break
+                end
+              end
+              if matchedKey then
+                local realType = (okT and type(tVal) == "string" and tVal) or nVal
+                map[matchedKey] = map[matchedKey] or {}
+                table.insert(map[matchedKey], { Category = cVal, Type = realType, Amount = 1 })
+                table.insert(map[matchedKey], { Mute = true, Category = cVal, Type = realType })
+              end
+            end
+          end
+        end
+      end)
+    end
+    V48.state.sprinklerPayloads = map
+  end
+  if type(itemName) ~= "string" then return nil end
+  local nk = normStr(itemName)
+  local direct = V48.state.sprinklerPayloads[nk]
+  if direct then return direct end
+  if nk == "thesupremesaturator" then
+    return V48.state.sprinklerPayloads["supremesaturator"]
+  end
+  return nil
 end
 
 -- Early-Gear Soft Wax Reserve Formula (Blue Port-O-Hive 2 + Mondo Belt Bag 1 + Porcelain Port-O-Hive 3 = max 6 Soft Wax!)
@@ -6454,7 +6393,8 @@ function V48.computeNextQueueHoneyCost(stats, eggs, filledBees, totalSlots, empt
 
     if not stepSkipped then
       if step.type == "ssa_popstar" then
-        if (not hasPopStar) and hiveInfo.giftedTypesDiscovered >= (step.minGiftedTypes or 40) then
+        local ssaDone = (CONFIG.ONE_ROLL_PER_STAR_AMULET and V48.state.hasAnySSA) or hasPopStar
+        if (not ssaDone) and hasDiamondMask and hiveInfo.giftedTypesDiscovered >= (step.minGiftedTypes or 40) then
           return step.cost or 10000000000
         end
       elseif step.type == "item" then
@@ -6479,9 +6419,10 @@ function V48.computeNextQueueHoneyCost(stats, eggs, filledBees, totalSlots, empt
     end
   end
 
-  if filledBees >= 40 and not hasPopStar then
+  local ssaDoneTail = (CONFIG.ONE_ROLL_PER_STAR_AMULET and V48.state.hasAnySSA) or hasPopStar
+  if filledBees >= 40 and not ssaDoneTail then
     local giftedDisc = hiveInfo.giftedTypesDiscovered or 0
-    if (not hasDiamondMask) and giftedDisc < 38 then
+    if not hasDiamondMask then
       return 5000000000
     end
     return (giftedDisc >= 38) and 10000000000 or 2000000000
@@ -6716,10 +6657,36 @@ function V48.Hive.countDiscoveredGiftedTypes(stats, activeUniqueGiftedSet)
     end
   end
 
+  local numericCount = 0
+  local function scanNumericGifted(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+      if type(v) == "number" and v > 0 and v <= 60 then
+        local nk = normStr(k)
+        if string.find(nk, "giftedbees", 1, true)
+          or string.find(nk, "giftedtypes", 1, true)
+          or string.find(nk, "discoveredgifted", 1, true)
+          or string.find(nk, "uniquegifted", 1, true) then
+          if v > numericCount then numericCount = math.floor(v) end
+        end
+      end
+    end
+  end
+  for _, srcTbl in ipairs(sources) do
+    scanNumericGifted(srcTbl)
+    if type(srcTbl.Totals) == "table" then
+      scanNumericGifted(srcTbl.Totals)
+    end
+  end
+
   local nameCount, idCount = 0, 0
   for _ in pairs(seenNames) do nameCount = nameCount + 1 end
   for _ in pairs(seenIds) do idCount = idCount + 1 end
-  return math.max(nameCount, idCount)
+  local result = math.max(nameCount, idCount, numericCount)
+  if V48.state.hasAnySSA or V48.state.hasPopStar then
+    result = math.max(result, 40)
+  end
+  return result
 end
 
 function V48.Hive.analyzeHive(stats, hive, eggs)
@@ -6736,6 +6703,7 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
     giftedTypesDiscovered      = 0,
     hasGiftedBasic             = false,
     hasVicious                 = false,
+    hasGummy                   = false,
     viciousLevel               = 0,
     viciousCell                = nil,
   }
@@ -6767,13 +6735,18 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
           local gifted = false
           local giftedCertain = false
           local level = 1
+          local levelKnown = false
 
           if type(sEntry) == "table" or type(sEntry) == "string" then
             serverGifted = isEntryGifted(sEntry)
             gifted = serverGifted
             giftedCertain = true
             if type(sEntry) == "table" then
-              level = tonumber(sEntry.L or sEntry.Lvl or sEntry.Level) or 1
+              local rawLvl = tonumber(sEntry.L or sEntry.Lvl or sEntry.Level)
+              if rawLvl and rawLvl >= 1 then
+                level = math.floor(rawLvl)
+                levelKnown = true
+              end
             end
           end
           local wsG, wsExpFalse = isWorkspaceCellGifted(cell)
@@ -6798,6 +6771,7 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
             serverGifted = serverGifted,
             giftedCertain = giftedCertain,
             level = level,
+            levelKnown = levelKnown,
             protected = false,
           }
           table.insert(info.cells, rec)
@@ -6828,6 +6802,8 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
             elseif not info.viciousCell then
               info.viciousCell = rec
             end
+          elseif beeName == "Gummy" then
+            info.hasGummy = true
           end
         end
       end
@@ -6858,73 +6834,219 @@ function V48.Hive.analyzeHive(stats, hive, eggs)
   return info
 end
 
--- Critical #3: Inspect ONLY the equipped Star Amulet entry, pass parent keyName for Supreme detection, & treat Pop Star on any Star Amulet as Supreme!
+-- v56 Strict 1-Buy-Per-Tier Star Amulet Ladder Definitions (Bronze -> Silver -> Gold -> Diamond -> 1x Supreme, ZERO rerolls!)
+V48.Hive.STAR_AMULET_TIERS = {
+  { rank = 1, minGifted = 5,  minBees = 25, cost = 25000000,    key = "bronze",  needBluePortOHive = true,      label = "Bronze Star Amulet" },
+  { rank = 2, minGifted = 10, minBees = 30, cost = 50000000,    key = "silver",  needPorcelainDipper = true,    label = "Silver Star Amulet" },
+  { rank = 3, minGifted = 20, minBees = 35, cost = 250000000,   key = "gold",    needBubbleAndPorcelain = true, label = "Gold Star Amulet" },
+  { rank = 4, minGifted = 30, minBees = 35, cost = 1000000000,  key = "diamond", needPorcelainHive = true,      label = "Diamond Star Amulet" },
+  { rank = 5, minGifted = 40, minBees = 40, cost = 10000000000, key = "supreme", needDiamondMask = true,        label = "Supreme Star Amulet" },
+}
+
+-- Strictly matches ONLY targetKey AND explicitly rejects all other 4 Star Amulet tier keywords!
+function V48.Hive.matchesOnlyStarTier(normTxt, targetKey)
+  if type(normTxt) ~= "string" or #normTxt == 0 then return false end
+  local tk = normStr(targetKey or "supreme")
+  if not string.find(normTxt, tk, 1, true) then return false end
+  for _, otherKey in ipairs({ "bronze", "silver", "gold", "diamond", "supreme" }) do
+    if otherKey ~= tk and string.find(normTxt, otherKey, 1, true) then
+      return false
+    end
+  end
+  return true
+end
+
+-- Detects Star Amulet tier (1..5) from normalized text. ONLY popstar/starsaw/gummystar/scorchingstar are 100% SSA-exclusive (NEVER guidingstar/starshower!).
+function V48.Hive.detectStarTierFromText(normTxt, allowBareTierWords)
+  if type(normTxt) ~= "string" or #normTxt == 0 then return 0 end
+  -- 100% SSA-exclusive passives
+  if string.find(normTxt, "popstar", 1, true)
+    or string.find(normTxt, "starsaw", 1, true)
+    or string.find(normTxt, "gummystar", 1, true)
+    or string.find(normTxt, "scorchingstar", 1, true) then
+    return 5
+  end
+  local isStarCtx = allowBareTierWords
+    or (normTxt == "ssa")
+    or (string.find(normTxt, "star", 1, true) ~= nil)
+    or (string.find(normTxt, "amulet", 1, true) ~= nil)
+  if not isStarCtx then return 0 end
+  if string.find(normTxt, "supreme", 1, true) or normTxt == "ssa" then return 5 end
+  if string.find(normTxt, "diamond", 1, true) then return 4 end
+  if string.find(normTxt, "gold", 1, true) then return 3 end
+  if string.find(normTxt, "silver", 1, true) then return 2 end
+  if string.find(normTxt, "bronze", 1, true) then return 1 end
+  return 0
+end
+
+-- v56 Returns 4 values: hasSSA, hasAnySSA, currentTier (0..5), amuletStatsReadable
 function V48.Hive.checkEquippedSSA(stats)
-  if savedState.hasPopStar then return true end
-  if type(stats) ~= "table" then return false end
+  local persistedTier = math.floor(tonumber(savedState.starAmuletTier) or 0)
+  if savedState.hasAnySSA == true or savedState.hasPopStar == true then
+    persistedTier = math.max(persistedTier, 5)
+  end
+  local amuletStatsReadable = (persistedTier > 0)
+  local detectedTier = 0
+  local hasPopStarBlue = (savedState.hasPopStar == true)
 
-  local function isPopStarBlueOnSingleStarAmulet(starTbl, keyName)
-    if type(starTbl) ~= "table" then return false end
-    local isSupreme = false
-    local hasPop = false
-    local hasBlue = false
-
-    local nKey = normStr(keyName)
-    if string.find(nKey, "supreme", 1, true) or nKey == "ssa" then
-      isSupreme = true
+  if type(stats) == "table" then
+    for k, v in pairs(stats) do
+      if type(v) == "table" and string.find(string.lower(tostring(k)), "amulet", 1, true) then
+        amuletStatsReadable = true
+        break
+      end
     end
 
-    local rawType = tostring(starTbl.Type or starTbl.Name or starTbl.Kind or starTbl.Rarity or starTbl.Tier or "")
-    local nType = normStr(rawType)
-    if string.find(nType, "supreme", 1, true) or string.find(nType, "ssa", 1, true) then
-      isSupreme = true
-    end
-    local tierNum = tonumber(starTbl.Tier or starTbl.Rank or starTbl.Quality)
-    if tierNum and tierNum >= 6 then isSupreme = true end
+    local function inspectStarEntry(starVal, keyName)
+      local tier = V48.Hive.detectStarTierFromText(normStr(keyName), true)
+      if type(starVal) == "string" then
+        tier = math.max(tier, V48.Hive.detectStarTierFromText(normStr(starVal), true))
+        return tier, false
+      end
+      if type(starVal) ~= "table" then return tier, false end
 
-    local function scanSingle(tbl, depth)
-      if type(tbl) ~= "table" or depth > 2 then return end
-      for k, v in pairs(tbl) do
-        local nk = normStr(k)
-        if type(v) == "string" then
-          local nv = normStr(v)
-          if string.find(nv, "supreme", 1, true) then isSupreme = true end
-          if string.find(nv, "popstar", 1, true) then hasPop = true end
-          if string.find(nv, "bluepollen", 1, true) then hasBlue = true end
-        elseif type(v) == "number" and v > 0 then
-          if string.find(nk, "bluepollen", 1, true) then hasBlue = true end
-          if string.find(nk, "popstar", 1, true) then hasPop = true end
-        elseif type(v) == "boolean" and v == true then
-          if string.find(nk, "popstar", 1, true) then hasPop = true end
-          if string.find(nk, "bluepollen", 1, true) then hasBlue = true end
-        elseif type(v) == "table" and depth < 2 then
-          scanSingle(v, depth + 1)
+      local hasPop, hasBlue = false, false
+      for _, tk in ipairs({ "Type", "Name", "Kind", "Rarity", "Title" }) do
+        local rv = starVal[tk]
+        if type(rv) == "string" and #rv > 0 then
+          tier = math.max(tier, V48.Hive.detectStarTierFromText(normStr(rv), true))
+        end
+      end
+      local tierNum = tonumber(starVal.Tier or starVal.Rank)
+      if tierNum and tierNum == math.floor(tierNum) and tierNum >= 1 and tierNum <= 5 then
+        tier = math.max(tier, tierNum)
+      elseif tierNum and tierNum >= 6 and tierNum <= 10 then
+        tier = math.max(tier, 5)
+      end
+
+      local function scanSingle(tbl, depth)
+        if type(tbl) ~= "table" or depth > 4 then return end
+        for k, v in pairs(tbl) do
+          local nk = normStr(k)
+          if type(v) == "string" then
+            local nv = normStr(v)
+            local isTitleField = (nk == "type" or nk == "name" or nk == "rarity" or nk == "tier" or nk == "title" or nk == "kind")
+            tier = math.max(tier, V48.Hive.detectStarTierFromText(nv, isTitleField))
+            if string.find(nv, "popstar", 1, true) then hasPop = true end
+            if string.find(nv, "bluepollen", 1, true) then hasBlue = true end
+          elseif type(v) == "number" and v > 0 then
+            if string.find(nk, "bluepollen", 1, true) then hasBlue = true end
+            if string.find(nk, "popstar", 1, true) then hasPop = true; tier = math.max(tier, 5) end
+            if string.find(nk, "starsaw", 1, true) or string.find(nk, "gummystar", 1, true) or string.find(nk, "scorchingstar", 1, true) then
+              tier = math.max(tier, 5)
+            end
+          elseif type(v) == "boolean" and v == true then
+            if string.find(nk, "popstar", 1, true) then hasPop = true; tier = math.max(tier, 5) end
+            if string.find(nk, "bluepollen", 1, true) then hasBlue = true end
+            if string.find(nk, "starsaw", 1, true) or string.find(nk, "gummystar", 1, true) or string.find(nk, "scorchingstar", 1, true) then
+              tier = math.max(tier, 5)
+            end
+          elseif type(v) == "table" and depth < 4 then
+            scanSingle(v, depth + 1)
+          end
+        end
+      end
+
+      scanSingle(starVal, 0)
+      if hasPop then tier = math.max(tier, 5) end
+      return tier, (tier >= 5 and hasPop and hasBlue)
+    end
+
+    local function isNonStarAmuletKey(nk)
+      return string.find(nk, "moon", 1, true) ~= nil
+        or string.find(nk, "ant", 1, true) ~= nil
+        or string.find(nk, "kingbeetle", 1, true) ~= nil
+        or string.find(nk, "shell", 1, true) ~= nil
+        or string.find(nk, "stickbug", 1, true) ~= nil
+        or string.find(nk, "cog", 1, true) ~= nil
+    end
+
+    -- Collect ONLY explicit Star Amulet entries (ignore Moon, Ant, KingBeetle, Shell, StickBug, Cog!)
+    local starCandidates = {}
+    if stats.StarAmulet ~= nil then table.insert(starCandidates, { val = stats.StarAmulet, key = "StarAmulet" }) end
+    if stats.SupremeStarAmulet ~= nil then table.insert(starCandidates, { val = stats.SupremeStarAmulet, key = "SupremeStarAmulet" }) end
+    for statKey, container in pairs(stats) do
+      if type(container) == "table" and string.find(string.lower(tostring(statKey)), "amulet", 1, true) then
+        local nStat = normStr(statKey)
+        if not isNonStarAmuletKey(nStat) then
+          if string.find(nStat, "star", 1, true) or nStat == "ssa" then
+            table.insert(starCandidates, { val = container, key = tostring(statKey) })
+          else
+            for k, v in pairs(container) do
+              local nk = normStr(k)
+              if not isNonStarAmuletKey(nk) then
+                if nk == "star" or nk == "staramulet" or nk == "ssa" or string.find(nk, "staramulet", 1, true)
+                  or (string.find(nk, "star", 1, true) and (type(v) == "table" or type(v) == "string")) then
+                  table.insert(starCandidates, { val = v, key = tostring(k) })
+                elseif type(v) == "table" then
+                  local vn = normStr(v.Type or v.Name or v.Category or "")
+                  if (not isNonStarAmuletKey(vn)) and (string.find(vn, "staramulet", 1, true) or string.find(vn, "supremestar", 1, true)) then
+                    table.insert(starCandidates, { val = v, key = tostring(k) })
+                  end
+                elseif type(v) == "string" then
+                  local vn = normStr(v)
+                  if (not isNonStarAmuletKey(vn)) and string.find(vn, "staramulet", 1, true) then
+                    table.insert(starCandidates, { val = v, key = tostring(k) })
+                  end
+                end
+              end
+            end
+          end
         end
       end
     end
 
-    scanSingle(starTbl, 0)
-    -- Only Supreme Star Amulet can roll Pop Star in BSS
-    if hasPop then isSupreme = true end
-    return isSupreme and hasPop and hasBlue
+    for _, cand in ipairs(starCandidates) do
+      local tRank, popBlue = inspectStarEntry(cand.val, cand.key)
+      if tRank > detectedTier then detectedTier = tRank end
+      if popBlue then hasPopStarBlue = true end
+    end
   end
 
-  -- Collect ONLY explicit Star Amulet subtables (ignore Moon, Ant, KingBeetle, Shell, StickBug, Cog!)
-  local starCandidates = {}
-  if type(stats.StarAmulet) == "table" then table.insert(starCandidates, { tbl = stats.StarAmulet, key = "StarAmulet" }) end
-  if type(stats.SupremeStarAmulet) == "table" then table.insert(starCandidates, { tbl = stats.SupremeStarAmulet, key = "SupremeStarAmulet" }) end
-  for _, containerKey in ipairs({ "Amulets", "EquippedAmulets" }) do
-    local container = stats[containerKey]
-    if type(container) == "table" then
-      for k, v in pairs(container) do
-        if type(v) == "table" then
-          local nk = normStr(k)
-          if nk == "star" or nk == "staramulet" or nk == "supremestaramulet" or nk == "ssa" or string.find(nk, "staramulet", 1, true) then
-            table.insert(starCandidates, { tbl = v, key = tostring(k) })
-          else
-            local vn = normStr(v.Type or v.Name or v.Category or "")
-            if string.find(vn, "staramulet", 1, true) or string.find(vn, "supremestar", 1, true) then
-              table.insert(starCandidates, { tbl = v, key = tostring(k) })
+  -- v57 PlayerGui fallback ONLY when detectedTier == 0: 30s cooldown, ScreenGui ONLY, Amulets ancestors ONLY (strictly excludes Shop/ShopFrame/CustomProgHUD/Atlas!)
+  if detectedTier == 0 and V48.cooldownReady("ssa_gui_fallback", 30) then
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg and sg:IsA("ScreenGui") then
+      local function isExcludedGui(obj)
+        local cur = obj
+        for _ = 1, 12 do
+          if not cur or cur == pg then break end
+          local cn = cur.Name
+          if cn == "Shop" or cn == "ShopFrame" or cn == "CustomProgHUD" then
+            return true
+          end
+          cur = cur.Parent
+        end
+        return false
+      end
+      local function isInsideMenusOrAmulets(obj)
+        local cur = obj
+        for _ = 1, 12 do
+          if not cur or cur == pg then break end
+          local ln = normStr(cur.Name)
+          if ln == "amulets" or string.find(ln, "amulet", 1, true) then
+            return true
+          end
+          cur = cur.Parent
+        end
+        return false
+      end
+      for _, d in ipairs(sg:GetDescendants()) do
+        if d:IsA("TextLabel") and (not isExcludedGui(d)) and isInsideMenusOrAmulets(d) then
+          local okT, raw = pcall(function() return d.Text end)
+          if okT and type(raw) == "string" and #raw > 0 then
+            local nt = normStr(raw)
+            local guiTier = 0
+            if string.find(nt, "supremestaramulet", 1, true) then guiTier = 5
+            elseif string.find(nt, "diamondstaramulet", 1, true) then guiTier = 4
+            elseif string.find(nt, "goldstaramulet", 1, true) then guiTier = 3
+            elseif string.find(nt, "silverstaramulet", 1, true) then guiTier = 2
+            elseif string.find(nt, "bronzestaramulet", 1, true) then guiTier = 1
+            end
+            if guiTier > detectedTier then
+              detectedTier = guiTier
+              amuletStatsReadable = true
             end
           end
         end
@@ -6932,14 +7054,26 @@ function V48.Hive.checkEquippedSSA(stats)
     end
   end
 
-  for _, cand in ipairs(starCandidates) do
-    if isPopStarBlueOnSingleStarAmulet(cand.tbl, cand.key) then
-      savedState.hasPopStar = true
-      saveState()
-      return true
-    end
+  local currentTier = math.max(detectedTier, persistedTier)
+  local hasAnySSA = (currentTier >= 5) or (savedState.hasAnySSA == true) or (savedState.hasPopStar == true)
+
+  local needSave = false
+  if currentTier > (tonumber(savedState.starAmuletTier) or 0) then
+    savedState.starAmuletTier = currentTier
+    needSave = true
   end
-  return false
+  if currentTier >= 5 and savedState.hasAnySSA ~= true then
+    savedState.hasAnySSA = true
+    needSave = true
+  end
+  if hasPopStarBlue and savedState.hasPopStar ~= true then
+    savedState.hasPopStar = true
+    needSave = true
+  end
+  if needSave then saveState() end
+
+  local hasSSA = CONFIG.ONE_ROLL_PER_STAR_AMULET and hasAnySSA or (hasPopStarBlue or savedState.hasPopStar == true)
+  return hasSSA, hasAnySSA, currentTier, amuletStatsReadable
 end
 
 -- Critical #3: Support strictAvoid = true (hard-skip any bee in avoidTypesSet; returns nil if none available!)
@@ -6976,11 +7110,11 @@ function V48.Hive.runGiftedBasicRoller(hive, hiveInfo, itemEvent, hatchEvent, st
 
   local slot = V48.Hive.pickUnprotectedSlot(hiveInfo, true, nil, false)
   if not slot then return false end
-  if not V48.cooldownReady("basic_egg_mode", 10) then return false end
+  if not V48.cooldownReady("basic_egg_mode", 45) then return false end
 
   local lockedGifted = false
   runAtHive(hive, "BASIC_EGG_MODE -> Rolling Gifted Basic...", function()
-    for iter = 1, 6 do
+    for iter = 1, 12 do
       local curH = getCoreStats(nil)
       if curH < 200000000 then break end
 
@@ -7077,9 +7211,61 @@ function V48.Hive.runStarEggGuardHatch(hive, hiveInfo, hatchEvent, eggs)
   return false
 end
 
+-- v57 Whole-Hive Regular Treat Leveler (STRICTLY regular "Treat" ONLY — ZERO fruits!)
+function V48.Hive.runHiveTreatLeveler(hive, hiveInfo, itemEvent, hatchEvent, statsEvent, stats, eggs, filledBees, honey)
+  if not (CONFIG.AUTO_LEVEL_HIVE and hatchEvent) then return false end
+  if filledBees < 30 then return false end
+
+  local hasDiamondMask = hasOwnedItem(stats, "Diamond Mask", "Accessory", "Hat")
+  local hasSSA = V48.state.hasAnySSA or V48.state.hasPopStar
+  local hasGiftedPuppy = (hiveInfo.giftedCounts["Puppy"] or 0) > 0
+
+  local targetLv = 9
+  if filledBees >= 35 then targetLv = 10 end
+  if hasDiamondMask then targetLv = math.max(targetLv, 12) end
+  if hasSSA then targetLv = math.max(targetLv, 14) end
+  if filledBees >= 45 and hasGiftedPuppy then targetLv = 15 end
+
+  -- Pick lowest-level bee with server-verified level strictly below targetLv
+  local lowestRec = nil
+  for _, rec in ipairs(hiveInfo.cells) do
+    if rec.levelKnown and rec.level < targetLv then
+      if (not lowestRec) or rec.level < lowestRec.level then
+        lowestRec = rec
+      end
+    end
+  end
+  if not lowestRec then return false end
+
+  local floorH = math.floor((V48.state.nextQueueHoneyCost or 0) * 1.25)
+  local treats = getItemCount(eggs, "Treat")
+  if treats < 100 and (not itemEvent or honey < (floorH + 10000000)) then
+    return false
+  end
+  if not V48.cooldownReady("hive_treat_leveler", 60) then return false end
+
+  if treats < 1000 and itemEvent and honey >= (floorH + 10000000) then
+    local buyQty = (honey >= (floorH + 100000000)) and 10000 or 1000
+    local boughtOK, freshTreats = V48.Tickets.buyTreats(buyQty, itemEvent, statsEvent)
+    if boughtOK and freshTreats then
+      treats = freshTreats
+    end
+  end
+  if treats < 100 then return false end
+
+  local feedQty = math.min(treats, 10000)
+  runAtHive(hive, "Leveling " .. lowestRec.beeType .. " (Lv" .. tostring(lowestRec.level) .. "->" .. tostring(targetLv) .. ", " .. tostring(feedQty) .. "T)...", function()
+    pcall(callRemote, hatchEvent, lowestRec.x, lowestRec.y, "Treat", feedQty, false)
+    task.wait(0.6)
+    return true
+  end)
+  return true
+end
+
 -- Critical #4: Auto-RJ 29-Type Collector (GIFTED_COLLECT_MODE) — Permanent 25+10 Petal SJ reserve + fail-closed server check!
 function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatchEvent, statsEvent, stats, eggs, filledBees, honey)
   if not (CONFIG.AUTO_GIFTED_29_COLLECT and hatchEvent) then return false end
+  if V48.state.hasPopStar or (CONFIG.ONE_ROLL_PER_STAR_AMULET and V48.state.hasAnySSA) then return false end
   if filledBees < 35 or hiveInfo.giftedTypesDiscovered >= 40 then return false end
   if hiveInfo.serverVerifiedGifted29Count >= 29 then return false end
   local floorH = math.floor((V48.state.nextQueueHoneyCost or 0) * 1.3)
@@ -7087,7 +7273,7 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
 
   local slot = V48.Hive.pickUnprotectedSlot(hiveInfo, true, nil, false)
   if not slot then return false end
-  if not V48.cooldownReady("gifted_29_collect", 15) then return false end
+  if not V48.cooldownReady("gifted_29_collect", 60) then return false end
 
   -- Step 1: Spend free Star Jellies ONLY above permanent Petal Belt (25) + Petal Wand (10) reserve!
   local sjCount = getItemCount(eggs, "StarJelly")
@@ -7102,15 +7288,19 @@ function V48.Hive.runGifted29Collector(hive, hiveInfo, itemEvent, toyEvent, hatc
 
   -- Step 2: Bounded 1-by-1 RJ roll (autoJelly = false!) with AutoBuyRJ fallback + fail-closed server stats verification
   local rjCount = AutoBuyRJ.getRJCount(eggs)
-  if rjCount < 10 and itemEvent and honey >= (floorH + 10000000) then
-    local boughtOK, frRJ = AutoBuyRJ.buyExactAmount(10, itemEvent, toyEvent, statsEvent, filledBees, honey)
-    if boughtOK and type(frRJ) == "table" then
-      rjCount = AutoBuyRJ.getRJCount(frRJ.Eggs)
+  if rjCount < 15 and itemEvent then
+    local needRJ = 15 - rjCount
+    local unitCost = CONFIG.RJ_UNIT_COST or 1000000
+    if honey >= (floorH + (needRJ * unitCost)) then
+      local boughtOK, frRJ = AutoBuyRJ.buyExactAmount(needRJ, itemEvent, toyEvent, statsEvent, filledBees, honey)
+      if boughtOK and type(frRJ) == "table" then
+        rjCount = AutoBuyRJ.getRJCount(frRJ.Eggs)
+      end
     end
   end
   if rjCount <= 0 then return false end
 
-  local rolls = math.min(rjCount, 8)
+  local rolls = math.min(rjCount, 15)
   runAtHive(hive, "GIFTED_COLLECT (" .. tostring(hiveInfo.serverVerifiedGifted29Count) .. "/29)...", function()
     for _ = 1, rolls do
       pcall(callRemote, hatchEvent, slot.x, slot.y, "RoyalJelly", 1, false)
@@ -7138,6 +7328,7 @@ end
 -- Critical #11: Favorite Fruit Mythic Gifting Guard (40B+ & target gear owned so Oil/Enzymes/RedExt/BlueExt are NEVER starved!)
 function V48.Hive.runFavFruitMythicGifting(hive, hiveInfo, hatchEvent, stats, eggs, filledBees, protectedMats)
   if not (CONFIG.AUTO_FAV_FRUIT_MYTHIC and hatchEvent) then return false end
+  if V48.state.hasPopStar or (CONFIG.ONE_ROLL_PER_STAR_AMULET and V48.state.hasAnySSA) then return false end
   if filledBees < 40 or hiveInfo.giftedTypesDiscovered >= 40 then return false end
   if not V48.cooldownReady("fav_fruit_mythic", 45) then return false end
 
@@ -7189,24 +7380,39 @@ function V48.Hive.runFavFruitMythicGifting(hive, hiveInfo, hatchEvent, stats, eg
   return false
 end
 
--- Critical #2: Strictly locate ONLY the Supreme Star Amulet generator pad (rejects Bronze/Silver/Gold/Diamond Star Amulets!)
-function V48.Hive.findStarAmuletPadCF()
-  local function isStrictlySupreme(normTxt)
-    if not string.find(normTxt, "supreme", 1, true) then return false end
-    if string.find(normTxt, "bronze", 1, true)
-      or string.find(normTxt, "silver", 1, true)
-      or string.find(normTxt, "gold", 1, true)
-      or string.find(normTxt, "diamond", 1, true) then
-      return false
+-- v56 Generalized Star Amulet ToyEvent Name Finder (strictly matches targetKey and rejects the other 4 tier names!)
+function V48.Hive.findStarAmuletToyName(targetKey)
+  local tk = normStr(targetKey or "supreme")
+  for _, folderName in ipairs({ "Toys", "Shops", "Activatables" }) do
+    local f = workspace:FindFirstChild(folderName)
+    if f then
+      for _, child in ipairs(f:GetChildren()) do
+        local ln = normStr(child.Name)
+        if V48.Hive.matchesOnlyStarTier(ln, tk)
+          and (string.find(ln, "star", 1, true) or string.find(ln, "amulet", 1, true) or string.find(ln, "generator", 1, true)) then
+          return child.Name, true
+        end
+      end
     end
-    return true
   end
+  local canonical = {
+    bronze  = "Bronze Star Amulet Generator",
+    silver  = "Silver Star Amulet Generator",
+    gold    = "Gold Star Amulet Generator",
+    diamond = "Diamond Star Amulet Generator",
+    supreme = "Supreme Star Amulet Generator",
+  }
+  return canonical[tk] or "Supreme Star Amulet Generator", false
+end
 
+-- v56 Generalized Star Amulet Generator Pad Finder (strictly matches targetKey and rejects all other 4 tier names!)
+function V48.Hive.findStarAmuletPadCF(targetKey)
+  local tk = normStr(targetKey or "supreme")
   for _, obj in ipairs(workspace:GetDescendants()) do
     if not isExcludedFolder(obj) then
       if obj:IsA("Model") or obj:IsA("Folder") then
         local ln = normStr(obj.Name)
-        if isStrictlySupreme(ln) and (string.find(ln, "star", 1, true) or string.find(ln, "amulet", 1, true)) then
+        if V48.Hive.matchesOnlyStarTier(ln, tk) and (string.find(ln, "star", 1, true) or string.find(ln, "amulet", 1, true)) then
           local pad = findPadInContainer(obj, 0, 260, 45)
           if pad then return getPartStandCFrame(pad) end
         end
@@ -7214,7 +7420,7 @@ function V48.Hive.findStarAmuletPadCF()
         local okT, raw = pcall(function() return obj.Text end)
         if okT and type(raw) == "string" then
           local nt = normStr(raw)
-          if isStrictlySupreme(nt) and string.find(nt, "staramulet", 1, true) then
+          if V48.Hive.matchesOnlyStarTier(nt, tk) and string.find(nt, "staramulet", 1, true) then
             local sp = obj:FindFirstAncestorWhichIsA("BasePart")
             if sp then
               local nearby = findNearbyFlatPads(sp.Position, math.max(0, sp.Position.Y - 15), sp.Position.Y + 10, 24)
@@ -7229,10 +7435,11 @@ function V48.Hive.findStarAmuletPadCF()
   return nil
 end
 
--- Critical #4: Returns (handled, tookReplace, modalOpen); fails-closed with modalOpen = true so runSSARoller NEVER double/triple-spends 10B!
-function V48.Hive.handleSSAModalChoice()
+-- v56 Strict Keep/Replace Star Amulet Modal Handler (reads BOTH Old & New card tiers; fails-closed with modalOpen=true; ZERO rerolls under ONE_ROLL_PER_STAR_AMULET!)
+-- Returns: handled, tookReplace, modalOpen, oldTier, newTier
+function V48.Hive.handleStarAmuletModal(targetRank)
   local pg = LocalPlayer:FindFirstChild("PlayerGui")
-  if not pg then return false, false, false end
+  if not pg then return false, false, false, 0, 0 end
 
   local replaceBtn, keepBtn = nil, nil
   for _, sg in ipairs(pg:GetChildren()) do
@@ -7249,17 +7456,17 @@ function V48.Hive.handleSSAModalChoice()
       end
     end
   end
-  if not (replaceBtn and keepBtn) then return false, false, false end
+  if not (replaceBtn and keepBtn) then return false, false, false, 0, 0 end
 
-  local function isStatLabelText(txt)
+  local function isStatOrTierLabel(txt)
     local lt = string.lower(tostring(txt or ""))
     return (string.find(lt, "pollen", 1, true) ~= nil)
       or (string.find(lt, "capacity", 1, true) ~= nil)
       or (string.find(lt, "convert", 1, true) ~= nil)
       or (string.find(lt, "passive", 1, true) ~= nil)
+      or (string.find(lt, "star amulet", 1, true) ~= nil)
   end
 
-  -- Walk upward to find the Lowest Common Ancestor containing both buttons AND at least one stat TextLabel
   local rootContainer = nil
   local cur = replaceBtn.Parent
   for _ = 1, 10 do
@@ -7267,7 +7474,7 @@ function V48.Hive.handleSSAModalChoice()
     if (cur:IsA("GuiObject") or cur:IsA("ScreenGui")) and keepBtn:IsDescendantOf(cur) then
       local foundStat = false
       for _, lbl in ipairs(cur:GetDescendants()) do
-        if lbl:IsA("TextLabel") and isGuiOnScreen(lbl, 8, 6) and isStatLabelText(lbl.Text) then
+        if lbl:IsA("TextLabel") and isGuiOnScreen(lbl, 8, 6) and isStatOrTierLabel(lbl.Text) then
           foundStat = true
           break
         end
@@ -7281,15 +7488,18 @@ function V48.Hive.handleSSAModalChoice()
     cur = cur.Parent
   end
 
-  -- Fail-closed: modalOpen = true prevents runSSARoller from firing another 10B roll!
+  -- Fail-closed: modalOpen = true prevents runner from firing another purchase!
   if not rootContainer then
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v54 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
+        "=== CUSTOM_PROG v57 STAR AMULET MODAL DEBUG ===\nAborting modal click: 0 stat/tier TextLabels found in LCA of Replace/Keep!\nReplace=" .. replaceBtn:GetFullName() .. "\nKeep=" .. keepBtn:GetFullName())
     end
-    setStatus("SSA_MODAL: Unreadable (Aborted Safely)")
-    return false, false, true
+    setStatus("AMULET_MODAL: Unreadable (Aborted Safely)")
+    if V48.cooldownReady("wh_amulet_modal_err", 1800) then
+      V48.Webhook.send("AMULET_MODAL Unreadable", "Aborted modal click safely (0 stat/tier labels in LCA).", 15158332)
+    end
+    return false, false, true, 0, 0
   end
 
   local repX = replaceBtn.AbsolutePosition.X + (replaceBtn.AbsoluteSize.X * 0.5)
@@ -7297,35 +7507,60 @@ function V48.Hive.handleSSAModalChoice()
   local midX = (repX + keepX) * 0.5
   local replaceOnRight = (repX >= keepX)
 
-  local hasPop, hasBlue = false, false
-  local newCardStatLabels = 0
+  local oldTier, newTier = 0, 0
+  local oldStatLabels, newStatLabels = 0, 0
+  local newHasPop, newHasBlue = false, false
+
   for _, lbl in ipairs(rootContainer:GetDescendants()) do
     if lbl:IsA("TextLabel") and isGuiOnScreen(lbl, 8, 6) then
+      local rawTxt = lbl.Text or ""
+      local nt = normStr(rawTxt)
       local lx = lbl.AbsolutePosition.X + (lbl.AbsoluteSize.X * 0.5)
       local inNewCard = (replaceOnRight and lx >= midX) or ((not replaceOnRight) and lx <= midX)
+      local tDetected = V48.Hive.detectStarTierFromText(nt, false)
+      local isStat = isStatOrTierLabel(rawTxt)
       if inNewCard then
-        if isStatLabelText(lbl.Text) then
-          newCardStatLabels = newCardStatLabels + 1
-        end
-        local nt = normStr(lbl.Text)
-        if string.find(nt, "popstar", 1, true) then hasPop = true end
-        if string.find(nt, "bluepollen", 1, true) then hasBlue = true end
+        if isStat then newStatLabels = newStatLabels + 1 end
+        if tDetected > newTier then newTier = tDetected end
+        if string.find(nt, "popstar", 1, true) then newHasPop = true end
+        if string.find(nt, "bluepollen", 1, true) then newHasBlue = true end
+      else
+        if isStat then oldStatLabels = oldStatLabels + 1 end
+        if tDetected > oldTier then oldTier = tDetected end
       end
     end
   end
 
-  -- Fail-closed if isolated new-card half had 0 stat TextLabels (modalOpen = true -> never re-rolls!)
-  if newCardStatLabels == 0 then
+  -- Fail-closed if EITHER card tier or New card stats could not be parsed cleanly (modalOpen = true -> ZERO re-rolls!)
+  if oldTier == 0 or newTier == 0 or newStatLabels == 0 or oldStatLabels == 0 then
     if (not V48.state.ssaDebugDumped) and writefile then
       V48.state.ssaDebugDumped = true
       pcall(writefile, "CUSTOM_PROG_SSA_DEBUG.txt",
-        "=== CUSTOM_PROG v54 SSA MODAL DEBUG ===\nAborting modal click: 0 stat TextLabels found on New Amulet side!\nRoot=" .. rootContainer:GetFullName())
+        "=== CUSTOM_PROG v57 STAR AMULET MODAL DEBUG ===\nAborting modal click: Unreadable Old/New tier! oldTier="
+        .. tostring(oldTier) .. " newTier=" .. tostring(newTier)
+        .. " oldStats=" .. tostring(oldStatLabels) .. " newStats=" .. tostring(newStatLabels)
+        .. "\nRoot=" .. rootContainer:GetFullName())
     end
-    setStatus("SSA_MODAL: New Card Unreadable (Aborted)")
-    return false, false, true
+    setStatus("AMULET_MODAL: Card Unreadable (Aborted)")
+    if V48.cooldownReady("wh_amulet_modal_err", 1800) then
+      V48.Webhook.send("AMULET_MODAL Card Unreadable", "oldTier=" .. tostring(oldTier) .. " newTier=" .. tostring(newTier), 15158332)
+    end
+    return false, false, true, oldTier, newTier
   end
 
-  local chosen = (hasPop and hasBlue) and replaceBtn or keepBtn
+  local takeReplace = false
+  if newTier > oldTier then
+    -- Genuine tier upgrade (e.g. Bronze->Silver, Gold->Diamond, Diamond->first Supreme): accept ANY stats/passive!
+    takeReplace = true
+  elseif (not CONFIG.ONE_ROLL_PER_STAR_AMULET) and oldTier == 5 and newTier == 5 and (targetRank or 5) == 5 then
+    -- Optional reroll mode (only if user explicitly set ONE_ROLL_PER_STAR_AMULET = false)
+    takeReplace = (newHasPop and newHasBlue)
+  else
+    -- oldTier >= newTier under strict 1-buy-per-tier -> ALWAYS click Keep and lock tier permanently!
+    takeReplace = false
+  end
+
+  local chosen = takeReplace and replaceBtn or keepBtn
   selectAndReturnClick(chosen)
   task.wait(0.35)
   if isGuiOnScreen(chosen, 20, 14) then
@@ -7336,80 +7571,241 @@ function V48.Hive.handleSSAModalChoice()
     tapGuiButtonScreen(chosen, true)
     task.wait(0.35)
   end
-  return true, (hasPop and hasBlue), true
+
+  local finalTier = takeReplace and newTier or oldTier
+  savedState.starAmuletTier = math.max(tonumber(savedState.starAmuletTier) or 0, finalTier)
+  if finalTier >= 5 then
+    savedState.hasAnySSA = true
+    if takeReplace and newHasPop and newHasBlue then
+      savedState.hasPopStar = true
+    end
+  end
+  saveState()
+
+  V48.state.starAmuletTier = math.max(V48.state.starAmuletTier or 0, savedState.starAmuletTier)
+  V48.state.amuletStatsReadable = true
+  if savedState.hasAnySSA then
+    V48.state.hasAnySSA = true
+    if CONFIG.ONE_ROLL_PER_STAR_AMULET then
+      V48.state.hasPopStar = true
+    end
+  end
+  if savedState.hasPopStar then
+    V48.state.hasPopStar = true
+  end
+
+  return true, takeReplace, true, oldTier, newTier
 end
 
-function V48.Hive.runSSARoller(statsEvent, hiveInfo, honey)
-  if not CONFIG.AUTO_SSA_ROLL then return false end
-  if hiveInfo.giftedTypesDiscovered < 40 or V48.state.hasPopStar then return false end
-  if honey < 10000000000 then return false end
-  if not V48.cooldownReady("ssa_roll", 25) then return false end
+-- v56 Unified Strict 1-Buy-Per-Tier Star Amulet Ladder (Bronze -> Silver -> Gold -> Diamond -> 1x Supreme; Pure Remote FIRST -> Pad Fallback!)
+function V48.Hive.runStarAmuletLadder(toyEvent, statsEvent, stats, hiveInfo, filledBees, honey, forceSupremeOnly)
+  -- 1. HARD STOP: Never roll again once the account owns 1 Supreme Star Amulet (under default ONE_ROLL_PER_STAR_AMULET=true)!
+  if CONFIG.ONE_ROLL_PER_STAR_AMULET then
+    if V48.state.hasAnySSA or (V48.state.starAmuletTier or 0) >= 5 or (tonumber(savedState.starAmuletTier) or 0) >= 5 then
+      return false
+    end
+  else
+    if V48.state.hasPopStar then return false end
+  end
 
-  -- Never open a new 10B roll if a Keep/Replace modal is already on screen!
-  local preHandled, preReplace, preOpen = V48.Hive.handleSSAModalChoice()
+  if forceSupremeOnly then
+    if not CONFIG.AUTO_SSA_ROLL then return false end
+  else
+    if not CONFIG.AUTO_STAR_AMULET_LADDER then return false end
+  end
+
+  -- Never open a new purchase if a Keep/Replace modal is already on screen!
+  local preHandled, preReplace, preOpen = V48.Hive.handleStarAmuletModal(forceSupremeOnly and 5 or 0)
   if preOpen then
-    if preHandled and preReplace then
-      task.wait(0.6)
+    if preHandled then
+      task.wait(0.5)
       local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
-      if okF and type(fr) == "table" and V48.Hive.checkEquippedSSA(fr) then
-        V48.state.hasPopStar = true
-        setStatus("SSA EQUIPPED: Pop Star + Blue Pollen%!")
+      if okF and type(fr) == "table" then
+        local hSSA, hAny, cTier, readable = V48.Hive.checkEquippedSSA(fr)
+        V48.state.hasPopStar = hSSA
+        V48.state.hasAnySSA = hAny
+        V48.state.starAmuletTier = cTier
+        V48.state.amuletStatsReadable = readable
+      end
+      setStatus(preReplace and "Upgraded Star Amulet!" or "Kept Higher Star Amulet!")
+      return true
+    end
+    return false
+  end
+
+  -- 2. FAIL-CLOSED: Never buy blindly if amulet stats couldn't be read AND no persisted tier exists!
+  if (not V48.state.amuletStatsReadable) and (tonumber(savedState.starAmuletTier) or 0) == 0 then
+    return false
+  end
+
+  local curTier = math.max(V48.state.starAmuletTier or 0, tonumber(savedState.starAmuletTier) or 0)
+  local hasBluePortOHive   = hasOwnedItem(stats, "Blue Port-O-Hive", "Container", "Container")
+  local hasPorcelainDipper = hasOwnedItem(stats, "Porcelain Dipper", "Collector", "Collector")
+  local hasBubbleMask      = hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat")
+  local hasPorcelainHive   = hasOwnedItem(stats, "Porcelain Port-O-Hive", "Container", "Container")
+  local hasDiamondMask     = hasOwnedItem(stats, "Diamond Mask", "Accessory", "Hat")
+
+  -- 3. Find the HIGHEST unlocked tier strictly above curTier (NEVER buy same or lower tier!)
+  local chosen = nil
+  for _, t in ipairs(V48.Hive.STAR_AMULET_TIERS) do
+    local tierEligible = false
+    if forceSupremeOnly then
+      tierEligible = (t.rank == 5) and (CONFIG.ONE_ROLL_PER_STAR_AMULET and (t.rank > curTier) or (not V48.state.hasPopStar))
+    else
+      tierEligible = (t.rank > curTier)
+    end
+    if tierEligible and filledBees >= t.minBees and hiveInfo.giftedTypesDiscovered >= t.minGifted then
+      local gearOK = ((not t.needBluePortOHive) or hasBluePortOHive)
+        and ((not t.needPorcelainDipper) or hasPorcelainDipper)
+        and ((not t.needBubbleAndPorcelain) or (hasBubbleMask and hasPorcelainHive))
+        and ((not t.needPorcelainHive) or hasPorcelainHive)
+        and ((not t.needDiamondMask) or hasDiamondMask)
+      if gearOK then
+        chosen = t -- Iterated ascending (1..5), so last match is ALWAYS the highest unlocked tier!
+      end
+    end
+  end
+  if not chosen then return false end
+
+  -- 4. Honey safety gate
+  if chosen.rank < 5 then
+    local minHoney = math.max(math.floor(chosen.cost * 1.5), math.floor((V48.state.nextQueueHoneyCost or 0) * 1.25) + chosen.cost)
+    if honey < minHoney then return false end
+  else
+    if (not hasDiamondMask) or honey < 10000000000 then return false end
+  end
+
+  -- 5. Tier-specific cooldown (120s Bronze..Diamond / 30s first Supreme)
+  local cdKey = (chosen.rank < 5) and "star_amulet_ladder" or "ssa_roll"
+  local cdSec = (chosen.rank < 5) and 120 or 30
+  if not V48.cooldownReady(cdKey, cdSec) then return false end
+
+  local beforeHoney = getCoreStats(stats)
+
+  local function finalizeAutoEquipNoModal()
+    savedState.starAmuletTier = math.max(tonumber(savedState.starAmuletTier) or 0, chosen.rank)
+    if chosen.rank >= 5 then
+      savedState.hasAnySSA = true
+    end
+    saveState()
+    V48.state.starAmuletTier = math.max(V48.state.starAmuletTier or 0, savedState.starAmuletTier)
+    V48.state.amuletStatsReadable = true
+    if savedState.hasAnySSA then
+      V48.state.hasAnySSA = true
+      if CONFIG.ONE_ROLL_PER_STAR_AMULET then V48.state.hasPopStar = true end
+    end
+    task.wait(0.4)
+    local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
+    if okF and type(fr) == "table" then
+      local hSSA, hAny, cTier, readable = V48.Hive.checkEquippedSSA(fr)
+      V48.state.hasPopStar = hSSA
+      V48.state.hasAnySSA = hAny
+      V48.state.starAmuletTier = math.max(V48.state.starAmuletTier or 0, cTier)
+      V48.state.amuletStatsReadable = readable
+    end
+    setStatus("Equipped " .. chosen.label .. "!")
+  end
+
+  -- Polls up to maxSec for Keep/Replace modal OR Honey drop >= 75% cost (first-ever auto-equip has no modal!)
+  local function pollAmuletPurchase(maxSec)
+    local t0 = os.clock()
+    while (os.clock() - t0) < (maxSec or 1.5) do
+      task.wait(0.3)
+      local h, rep, isOpen = V48.Hive.handleStarAmuletModal(chosen.rank)
+      if isOpen then
+        return h, rep, true, false
+      end
+      local curH = getCoreStats(nil)
+      if (beforeHoney - curH) >= (chosen.cost * 0.75) then
+        -- Brief 0.6s grace check in case modal opens right after Honey deduction
+        for _ = 1, 2 do
+          task.wait(0.3)
+          local h2, rep2, isOpen2 = V48.Hive.handleStarAmuletModal(chosen.rank)
+          if isOpen2 then
+            return h2, rep2, true, true
+          end
+        end
+        return true, true, false, true
+      end
+    end
+    return false, false, false, false
+  end
+
+  -- Layer 1: Pure Remote FIRST (ZERO movement!)
+  if toyEvent then
+    local toyName = V48.Hive.findStarAmuletToyName(chosen.key)
+    setStatus("Buying " .. chosen.label .. " (Remote)...")
+    pcall(callRemote, toyEvent, toyName)
+    local handled, tookReplace, modalOpen, spentHoney = pollAmuletPurchase(1.5)
+    if modalOpen then
+      if handled then
+        task.wait(0.5)
+        local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
+        if okF and type(fr) == "table" then
+          local hSSA, hAny, cTier, readable = V48.Hive.checkEquippedSSA(fr)
+          V48.state.hasPopStar = hSSA
+          V48.state.hasAnySSA = hAny
+          V48.state.starAmuletTier = cTier
+          V48.state.amuletStatsReadable = readable
+        end
+        setStatus(tookReplace and ("Equipped " .. chosen.label .. "!") or ("Kept Existing Star Amulet (" .. tostring(V48.state.starAmuletTier) .. ")"))
+        return true
+      end
+      -- Modal open but unreadable -> fail-closed! NEVER fall back to Layer 2 or re-roll!
+      return false
+    elseif spentHoney then
+      finalizeAutoEquipNoModal()
+      return true
+    end
+  end
+
+  -- Layer 2: Star Hall Pad Fallback ONLY if Layer 1 neither opened modal nor spent Honey!
+  local padCF = V48.Hive.findStarAmuletPadCF(chosen.key)
+  if not padCF then
+    setStatus(chosen.label .. ": Star Hall Pad Not Found")
+    return false
+  end
+
+  local upgraded = false
+  tweenToAndHold(padCF, 0.85, function()
+    local btn, btnText, vis = getActivateButtonInfo()
+    if vis and V48.Hive.matchesOnlyStarTier(normStr(btnText), chosen.key) then
+      setStatus("Generating " .. chosen.label .. " (Pad)...")
+      pressEKey()
+      local handled, tookReplace, modalOpen, spentHoney = pollAmuletPurchase(1.5)
+      if not modalOpen and not spentHoney then
+        fireGuiSignalsOnce(btn)
+        handled, tookReplace, modalOpen, spentHoney = pollAmuletPurchase(1.5)
+      end
+      if not modalOpen and not spentHoney then
+        tapGuiButtonScreen(btn, true)
+        handled, tookReplace, modalOpen, spentHoney = pollAmuletPurchase(1.5)
+      end
+      if modalOpen then
+        if handled then
+          task.wait(0.5)
+          local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
+          if okF and type(fr) == "table" then
+            local hSSA, hAny, cTier, readable = V48.Hive.checkEquippedSSA(fr)
+            V48.state.hasPopStar = hSSA
+            V48.state.hasAnySSA = hAny
+            V48.state.starAmuletTier = cTier
+            V48.state.amuletStatsReadable = readable
+          end
+          setStatus(tookReplace and ("Equipped " .. chosen.label .. "!") or ("Kept Existing Star Amulet (" .. tostring(V48.state.starAmuletTier) .. ")"))
+          upgraded = true
+        end
+        return handled
+      elseif spentHoney then
+        finalizeAutoEquipNoModal()
+        upgraded = true
         return true
       end
     end
     return false
-  end
-
-  local padCF = V48.Hive.findStarAmuletPadCF()
-  if not padCF then
-    setStatus("SSA_ROLLER: Star Hall Pad Not Found")
-    return false
-  end
-
-  local function pollSSAModal(maxSec)
-    local t0 = os.clock()
-    while (os.clock() - t0) < (maxSec or 1.5) do
-      task.wait(0.3)
-      local h, rep, isOpen = V48.Hive.handleSSAModalChoice()
-      if isOpen then
-        return h, rep, true
-      end
-    end
-    return false, false, false
-  end
-
-  local equippedPopStar = false
-  tweenToAndHold(padCF, 0.85, function()
-    local btn, btnText, vis = getActivateButtonInfo()
-    local lb = string.lower(btnText or "")
-    if vis and string.find(lb, "supreme", 1, true) then
-      setStatus("SSA_ROLLER: Generating 10B Supreme Star Amulet...")
-      pressEKey()
-      local handled, tookReplace, modalOpen = pollSSAModal(1.5)
-      -- ONLY retry activate button if modal did NOT open (NEVER re-spend 10B if modalOpen == true!)
-      if not modalOpen then
-        fireGuiSignalsOnce(btn)
-        handled, tookReplace, modalOpen = pollSSAModal(1.5)
-      end
-      if not modalOpen then
-        tapGuiButtonScreen(btn, true)
-        handled, tookReplace, modalOpen = pollSSAModal(1.5)
-      end
-      if handled and tookReplace then
-        task.wait(0.6)
-        local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
-        if okF and type(fr) == "table" and V48.Hive.checkEquippedSSA(fr) then
-          V48.state.hasPopStar = true
-          equippedPopStar = true
-          setStatus("SSA EQUIPPED: Pop Star + Blue Pollen%!")
-        end
-      end
-      return handled
-    end
-    return false
   end, 0.25)
 
-  return equippedPopStar
+  return upgraded
 end
 
 -- Critical #3: Hive Composition Targets — strictAvoid = true, fail-closed server check, NEVER chases Mythics 1-by-1!
@@ -7448,18 +7844,21 @@ function V48.Hive.runHiveComp(hive, hiveInfo, itemEvent, toyEvent, hatchEvent, s
   end
   local slot = V48.Hive.pickUnprotectedSlot(hiveInfo, true, keepSet, true)
   if not slot then return false end
-  if not V48.cooldownReady("hive_comp_roll", 20) then return false end
+  if not V48.cooldownReady("hive_comp_roll", 90) then return false end
 
   local rjCount = AutoBuyRJ.getRJCount(eggs)
-  if rjCount <= 0 and itemEvent and honey >= (floorH + 5000000) then
-    local boughtOK, frRJ = AutoBuyRJ.buyExactAmount(5, itemEvent, toyEvent, statsEvent, filledBees, honey)
-    if boughtOK and type(frRJ) == "table" then
-      rjCount = AutoBuyRJ.getRJCount(frRJ.Eggs)
+  if rjCount <= 0 and itemEvent then
+    local buyQty = (honey >= (floorH + 12000000)) and 12 or ((honey >= (floorH + 5000000)) and 5 or 0)
+    if buyQty > 0 then
+      local boughtOK, frRJ = AutoBuyRJ.buyExactAmount(buyQty, itemEvent, toyEvent, statsEvent, filledBees, honey)
+      if boughtOK and type(frRJ) == "table" then
+        rjCount = AutoBuyRJ.getRJCount(frRJ.Eggs)
+      end
     end
   end
   if rjCount <= 0 then return false end
 
-  local rolls = math.min(rjCount, 5)
+  local rolls = math.min(rjCount, 12)
   runAtHive(hive, (hasPopStar and "Post-SSA" or "Pre-SSA") .. " Hive Comp Roll...", function()
     for _ = 1, rolls do
       pcall(callRemote, hatchEvent, slot.x, slot.y, "RoyalJelly", 1, false)
@@ -7601,14 +8000,40 @@ function V48.Tickets.tryClaimFreeLidDiamondEgg(eggs, filledBees, statsEvent)
   return false
 end
 
--- Module 3: Vicious Bee (Pure-Remote ToyEvent Claim + 10K Treat Ramp) & Ticket Tent Steps 4-5 (Diamond Egg + Star Treat)
+-- v57 Regular Treat Buyer (tries qty, then Power-of-10 fallback: 10000 -> 1000 -> 100)
+function V48.Tickets.buyTreats(qty, itemEvent, statsEvent)
+  qty = math.floor(tonumber(qty) or 0)
+  if qty <= 0 or not (itemEvent and statsEvent) then return false, nil end
+  local ok0, st0 = pcall(function() return statsEvent:InvokeServer() end)
+  local beforeT = (ok0 and type(st0) == "table") and getItemCount(st0.Eggs, "Treat") or 0
+
+  local tries = { qty }
+  for _, pk in ipairs({ 10000, 1000, 100 }) do
+    if pk < qty then table.insert(tries, pk) end
+  end
+  for _, n in ipairs(tries) do
+    pcall(function() itemEvent:InvokeServer("Purchase", { Type = "Treat", Amount = n, Category = "Eggs" }) end)
+    task.wait(0.35)
+    local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
+    if okF and type(fr) == "table" then
+      local afterT = getItemCount(fr.Eggs, "Treat")
+      if afterT > beforeT then
+        return true, afterT
+      end
+    end
+  end
+  return false, beforeT
+end
+
+-- Module 3: Vicious Bee + Gummy Bee (Pure-Remote ToyEvent) + Post-SSA Puppy Bee + Ticket Tent Steps 4-5
 function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, hatchEvent, statsEvent, stats, emptyCell, presentBees, filledBees, honey)
   if type(stats) ~= "table" then return false end
   local eggs = stats.Eggs or {}
   local tickets = getTicketCount(eggs)
   local vicKeys = { "Vicious", "ViciousBee", "ViciousEgg", "ViciousBeeJelly", "ViciousJelly" }
+  local gumKeys = { "Gummy", "GummyBee", "GummyEgg", "GummyBeeJelly", "GummyJelly" }
 
-  -- A. Vicious Bee Priority (250 Stingers BEFORE Cobalt/Crimson Guards! Hotfix #4: Pure-remote ToyEvent("Vicious Bee Claimer"), ZERO pad tweening!)
+  -- A. Vicious Bee Priority (250 Stingers BEFORE Cobalt/Crimson Guards! Pure-remote ToyEvent("Vicious Bee Claimer"), ZERO pad tweening!)
   if CONFIG.AUTO_VICIOUS_BEE and not hiveInfo.hasVicious then
     local vicKey = findOwnedEggKey(eggs, vicKeys)
     if vicKey then
@@ -7617,6 +8042,7 @@ function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, ha
       if targetCell and V48.cooldownReady("hatch_vicious", 20) then
         if hatchEggKeyAtHive(hive, hatchEvent, targetCell, vicKey, "Vicious Bee", emptyCell == nil) then
           setStatus("Hatched Vicious Bee!")
+          V48.Webhook.notifyOnce("vicious_bee", "Vicious Bee Hatched", "Claimed & hatched Vicious Bee (" .. tostring(filledBees) .. "B).", 3447003)
           return true
         end
       end
@@ -7649,6 +8075,53 @@ function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, ha
     V48.state.viciousDiag = ""
   end
 
+  -- A2. Gummy Bee Auto-Claim (2,500 Gumdrops via Pure-Remote ToyEvent, ZERO tweening!)
+  if CONFIG.AUTO_GUMMY_BEE and not hiveInfo.hasGummy then
+    local gumKey = findOwnedEggKey(eggs, gumKeys)
+    if gumKey then
+      local targetCell = emptyCell or V48.Hive.pickUnprotectedSlot(hiveInfo, true, nil, false)
+      if targetCell and V48.cooldownReady("hatch_gummy", 20) then
+        if hatchEggKeyAtHive(hive, hatchEvent, targetCell, gumKey, "Gummy Bee", emptyCell == nil) then
+          setStatus("Hatched Gummy Bee!")
+          V48.Webhook.notifyOnce("gummy_bee", "Gummy Bee Hatched", "Claimed & hatched Gummy Bee (" .. tostring(filledBees) .. "B).", 15277667)
+          return true
+        end
+      end
+    else
+      local beforeGumdrops = getItemCount(eggs, "Gumdrops")
+      if beforeGumdrops >= 2500 and toyEvent and V48.cooldownReady("buy_gummy", (V48.state.gummyBuyFails >= 3) and 180 or 45) then
+        local gumToyName = "Gummy Bee Claimer"
+        local toysFolder = workspace:FindFirstChild("Toys")
+        if toysFolder then
+          for _, child in ipairs(toysFolder:GetChildren()) do
+            local ln = normStr(child.Name)
+            if string.find(ln, "gummy", 1, true) and (string.find(ln, "claim", 1, true) or string.find(ln, "bee", 1, true)) then
+              gumToyName = child.Name
+              break
+            end
+          end
+        end
+        setStatus("Claiming Gummy Bee (2500 Gumdrops)...")
+        pcall(callRemote, toyEvent, gumToyName)
+        task.wait(0.6)
+        local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
+        local claimedGum = false
+        if okF and type(fr) == "table" then
+          local frEggs = fr.Eggs or {}
+          if findOwnedEggKey(frEggs, gumKeys) or getItemCount(frEggs, "Gumdrops") < beforeGumdrops then
+            claimedGum = true
+          end
+        end
+        if claimedGum then
+          V48.state.gummyBuyFails = 0
+          setStatus("Claimed Gummy Bee Egg!")
+          return true
+        end
+        V48.state.gummyBuyFails = V48.state.gummyBuyFails + 1
+      end
+    end
+  end
+
   -- B. Vicious Bee Lv 12 Treat Ramp (Medium #6: buy up to 10,000 Treats/trip + 60s cooldown -> 10x fewer hive interruptions!)
   if CONFIG.AUTO_LEVEL_VICIOUS and filledBees >= 35 and hiveInfo.hasVicious and hiveInfo.viciousLevel < 12 and hiveInfo.viciousCell and hatchEvent then
     local floorH = math.floor((V48.state.nextQueueHoneyCost or 0) * 1.15)
@@ -7657,10 +8130,8 @@ function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, ha
       if treats < 1000 and itemEvent then
         local buyQty = (honey >= (floorH + 100000000)) and 10000 or ((honey >= (floorH + 10000000)) and 1000 or 0)
         if buyQty > 0 then
-          pcall(function() itemEvent:InvokeServer("Purchase", { Type = "Treat", Amount = buyQty, Category = "Eggs" }) end)
-          task.wait(0.35)
-          local okF, fr = pcall(function() return statsEvent:InvokeServer() end)
-          if okF and type(fr) == "table" then treats = getItemCount(fr.Eggs, "Treat") end
+          local okT, freshT = V48.Tickets.buyTreats(buyQty, itemEvent, statsEvent)
+          if okT and freshT then treats = freshT end
         end
       end
       if treats >= 100 then
@@ -7722,7 +8193,36 @@ function V48.Tickets.runTicketAndVicious(hive, hiveInfo, itemEvent, toyEvent, ha
     end
   end
 
-  -- Step 5: Star Treat (1000T each) -> feed ONLY to ungifted Event Bees in exact order: Tabby -> Festive -> Vicious -> Cobalt -> Gummy -> Photon
+  -- Step 4B: Post-SSA Puppy Bee (500T) AFTER Tabby/Cobalt/Festive + Diamond Mask + SSA, BEFORE Star Treats!
+  if CONFIG.AUTO_PUPPY_BEE_POST_SSA and hasDiamondMask and (V48.state.hasAnySSA or V48.state.hasPopStar) and not presentBees["Puppy"] then
+    local puppyEv = {
+      id = "Puppy",
+      display = "Puppy Bee",
+      ticketCost = 500,
+      eggKeys = { "Puppy", "PuppyBee", "PuppyEgg", "PuppyBeeJelly", "PuppyJelly" },
+      buyTypes = { "Puppy", "PuppyBee", "Puppy Bee Egg", "Puppy Egg" },
+    }
+    local ownedPuppy = findOwnedEggKey(eggs, puppyEv.eggKeys)
+    if ownedPuppy then
+      local targetCell = emptyCell or V48.Hive.pickUnprotectedSlot(hiveInfo, true, nil, false)
+      if targetCell and V48.cooldownReady("hatch_puppy", 20) then
+        if hatchEggKeyAtHive(hive, hatchEvent, targetCell, ownedPuppy, "Puppy Bee", emptyCell == nil) then
+          setStatus("Hatched Puppy Bee!")
+          return true
+        end
+      end
+      return false
+    elseif tickets >= 500 and itemEvent then
+      if buyEventBeeEgg(itemEvent, statsEvent, puppyEv, tickets) then
+        return true
+      end
+      return false
+    else
+      return false -- Hold Tickets for Post-SSA Puppy Bee before Star Treats!
+    end
+  end
+
+  -- Step 5: Star Treat (1000T each) -> feed ONLY to ungifted Event Bees in exact order: Tabby -> Festive -> Vicious -> Cobalt -> Puppy -> Gummy -> Photon
   if CONFIG.AUTO_STAR_TREAT and hatchEvent then
     local starTreats = getItemCount(eggs, "StarTreat")
     if starTreats > 0 and V48.cooldownReady("feed_star_treat", 20) then
@@ -7994,6 +8494,172 @@ function V48.Atlas.buildSyncPayload(stats, eggs, filledBees, hiveInfo, questInfo
   }
 end
 
+-- ==========================================
+-- v57 CLEAN-ACCOUNT PURE-REMOTE DISPENSERS (ZERO GROUP REQUIRED!) & 49-BOT DISCORD WEBHOOK
+-- ==========================================
+function V48.Dispensers.runCleanDispensers(toyEvent, filledBees, hiveInfo, questInfo)
+  if not (CONFIG.AUTO_FREE_DISPENSERS and toyEvent) then return false end
+  if not V48.cooldownReady("clean_dispensers_tick", 15) then return false end
+
+  local now = os.time()
+  local toysFolder = workspace:FindFirstChild("Toys")
+
+  local function resolveToyName(matchFn, fallbackName)
+    if toysFolder then
+      for _, child in ipairs(toysFolder:GetChildren()) do
+        local ln = normStr(child.Name)
+        -- Strictly reject any group-locked dispensers!
+        if not (string.find(ln, "blueberry", 1, true) or string.find(ln, "strawberry", 1, true)
+          or string.find(ln, "honeydispenser", 1, true) or string.find(ln, "treatdispenser", 1, true)) then
+          if matchFn(ln) then
+            return child.Name
+          end
+        end
+      end
+    end
+    return fallbackName
+  end
+
+  local entries = {
+    {
+      key = "wealth_clock",
+      ready = (filledBees >= 5),
+      cd = 3660,
+      match = function(ln) return string.find(ln, "wealthclock", 1, true) ~= nil end,
+      fallback = "Wealth Clock",
+      label = "Wealth Clock",
+    },
+    {
+      key = "free_rj_dispenser",
+      ready = (filledBees >= 15) and ((hiveInfo.giftedTypesDiscovered or 0) >= 1),
+      cd = 79300,
+      match = function(ln) return string.find(ln, "royaljelly", 1, true) ~= nil and string.find(ln, "free", 1, true) ~= nil end,
+      fallback = "Free Royal Jelly Dispenser",
+      label = "Free RJ Dispenser",
+    },
+    {
+      key = "glue_dispenser",
+      ready = (questInfo and questInfo.hasGooHotshot == true),
+      cd = 79300,
+      match = function(ln) return string.find(ln, "glue", 1, true) ~= nil and string.find(ln, "dispenser", 1, true) ~= nil end,
+      fallback = "Glue Dispenser",
+      label = "Glue Dispenser",
+    },
+    {
+      key = "coconut_dispenser",
+      ready = (filledBees >= 35) and hiveInfo.hasVicious and ((hiveInfo.viciousLevel or 0) >= 12),
+      cd = 14500,
+      match = function(ln) return string.find(ln, "coconut", 1, true) ~= nil and string.find(ln, "dispenser", 1, true) ~= nil end,
+      fallback = "Coconut Dispenser",
+      label = "Coconut Dispenser",
+    },
+  }
+
+  for _, d in ipairs(entries) do
+    local lastT = tonumber(savedState.dispenserLast[d.key]) or 0
+    if d.ready and (now - lastT) >= d.cd then
+      local toyName = resolveToyName(d.match, d.fallback)
+      pcall(callRemote, toyEvent, toyName)
+      savedState.dispenserLast[d.key] = now
+      saveState()
+      setStatus("Claimed " .. d.label .. " (Remote)")
+      return true -- At most 1 dispenser claim per tick!
+    end
+  end
+  return false
+end
+
+function V48.Webhook.send(title, desc, color)
+  local url = CONFIG.DISCORD_WEBHOOK
+  if type(url) ~= "string" or #url < 20 then return end
+  local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+  if type(reqFn) ~= "function" then return end
+
+  local payload = HttpService:JSONEncode({
+    embeds = {
+      {
+        title = "[" .. tostring(LocalPlayer.Name) .. "] " .. tostring(title or "BSS Update"),
+        description = tostring(desc or ""),
+        color = tonumber(color) or 3066993,
+      },
+    },
+  })
+  task.spawn(function()
+    pcall(reqFn, {
+      Url = url,
+      Method = "POST",
+      Headers = { ["Content-Type"] = "application/json" },
+      Body = payload,
+    })
+  end)
+end
+
+function V48.Webhook.notifyOnce(key, title, desc, color)
+  if type(key) ~= "string" or #key == 0 then return end
+  if savedState.notified[key] then return end
+  savedState.notified[key] = true
+  saveState()
+  V48.Webhook.send(title, desc, color)
+end
+
+function V48.Webhook.checkMilestones(stats, filledBees, hiveInfo)
+  if hiveInfo.hasVicious then
+    V48.Webhook.notifyOnce("vicious_bee", "Milestone: Vicious Bee", "Vicious Bee active (" .. tostring(filledBees) .. "B).", 3447003)
+  end
+  if hiveInfo.hasGummy then
+    V48.Webhook.notifyOnce("gummy_bee", "Milestone: Gummy Bee", "Gummy Bee active (" .. tostring(filledBees) .. "B).", 15277667)
+  end
+  if hasOwnedItem(stats, "Bubble Mask", "Accessory", "Hat") then
+    V48.Webhook.notifyOnce("bubble_mask", "Milestone: Bubble Mask", "Owned Bubble Mask (" .. tostring(filledBees) .. "B).", 3447003)
+  end
+  if hasOwnedItem(stats, "Porcelain Port-O-Hive", "Container", "Container") then
+    V48.Webhook.notifyOnce("porcelain_hive", "Milestone: Porcelain Port-O-Hive", "Owned Porcelain Port-O-Hive (" .. tostring(filledBees) .. "B).", 16776960)
+  end
+  if hasOwnedItem(stats, "Diamond Mask", "Accessory", "Hat") then
+    V48.Webhook.notifyOnce("diamond_mask", "Milestone: Diamond Mask", "Owned Diamond Mask (" .. tostring(filledBees) .. "B).", 3447003)
+  end
+  if V48.state.hasAnySSA or V48.state.hasPopStar then
+    V48.Webhook.notifyOnce("supreme_star_amulet", "Milestone: Supreme Star Amulet", "Equipped Supreme Star Amulet (" .. tostring(filledBees) .. "B | " .. tostring(hiveInfo.giftedTypesDiscovered) .. "G).", 15844367)
+  end
+  if hasOwnedItem(stats, "Petal Belt", "Accessory", "Belt") then
+    V48.Webhook.notifyOnce("petal_belt", "Milestone: Petal Belt", "Owned Petal Belt (" .. tostring(filledBees) .. "B).", 15277667)
+  end
+  if hasOwnedItem(stats, "Coconut Canister", "Container", "Container") then
+    V48.Webhook.notifyOnce("coconut_canister", "Milestone: Coconut Canister", "Owned Coconut Canister (" .. tostring(filledBees) .. "B).", 3066993)
+  end
+  if hasOwnedItem(stats, "Tide Popper", "Collector", "Collector") then
+    V48.Webhook.notifyOnce("tide_popper", "Milestone: Tide Popper", "Owned Tide Popper (" .. tostring(filledBees) .. "B).", 1752220)
+  end
+  if filledBees >= 40 then
+    V48.Webhook.notifyOnce("bees_40", "Milestone: 40 Bees", "Reached 40 Bees (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "G).", 3066993)
+  end
+  if filledBees >= 45 then
+    V48.Webhook.notifyOnce("bees_45", "Milestone: 45 Bees", "Reached 45 Bees (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "G).", 3066993)
+  end
+  if filledBees >= 50 then
+    V48.Webhook.notifyOnce("bees_50", "Milestone: 50 Bees", "Reached 50 Bees (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "G).", 15844367)
+  end
+end
+
+function V48.Webhook.checkStuckWatchdog(honey, filledBees, hiveInfo)
+  local now = os.time()
+  local curH = math.floor(tonumber(honey) or 0)
+  if V48.state.lastHoneyVal ~= curH or V48.state.lastHoneyMoveAt == 0 then
+    V48.state.lastHoneyVal = curH
+    V48.state.lastHoneyMoveAt = now
+    return
+  end
+  local limitSec = math.max(60, (tonumber(CONFIG.STUCK_ALERT_MIN) or 60) * 60)
+  if (now - V48.state.lastHoneyMoveAt) >= limitSec and V48.cooldownReady("wh_stuck_watchdog", 3600) then
+    local mins = math.floor((now - V48.state.lastHoneyMoveAt) / 60)
+    V48.Webhook.send(
+      "Stuck-Bot Watchdog Alert",
+      "Honey unchanged at **" .. fmtNum(curH) .. "** for **" .. tostring(mins) .. " min** (" .. tostring(filledBees) .. "B | " .. tostring(hiveInfo.giftedTypesDiscovered) .. "G).",
+      15158332
+    )
+  end
+end
+
 task.spawn(function()
   local events       = ReplicatedStorage:WaitForChild("Events", 30)
   local itemEvent    = events and events:WaitForChild("ItemPackageEvent", 30)
@@ -8010,21 +8676,22 @@ task.spawn(function()
 
   -- PASSIVE WAIT FOR ATLAS: Huwag mag-claim ng hive! Hintayin lang makapag-claim si Atlas sa START_DELAY niya.
   local hive = nil
-  while not hive do
+  while not hive and env.BSS_MACRO_BLUE_PROG_GEN == V48.state.gen do
     hive = getHiveData()
     if not hive then
       setStatus("Waiting for Atlas Hive...")
       task.wait(2)
     end
   end
+  if env.BSS_MACRO_BLUE_PROG_GEN ~= V48.state.gen then return end
 
-  -- Pre-read BSS ReplicatedStorage shop/egg definitions habang naka-hive na
+  -- Safe workspace toy/shop name scan (skipped in default Pure Remote Mode)
   introspectBSSForBasicEgg()
 
   local lastBlenderCheck = 0
   local codesDoneThisRun = false
 
-  while task.wait(CONFIG.CHECK_INTERVAL) do
+  while env.BSS_MACRO_BLUE_PROG_GEN == V48.state.gen and task.wait(CONFIG.CHECK_INTERVAL) do
     local okLoop, errLoop = pcall(function()
       local ok, stats = pcall(function() return statsEvent:InvokeServer() end)
       if not ok or type(stats) ~= "table" then return end
@@ -8050,15 +8717,20 @@ task.spawn(function()
         claimStarterCodesOnce(promoEvent, statsEvent)
       end
 
-      -- Analyze hive, SSA Pop Star status, quest state & pre-pass NextQueueHoneyCost BEFORE Step 0A-4 (Critical #12!)
+      -- v57 Ordering Fix: Check equipped SSA FIRST so countDiscoveredGiftedTypes sees hasAnySSA/hasPopStar!
+      local hasPopStar, hasAnySSA, currentStarTier, amuletStatsReadable = V48.Hive.checkEquippedSSA(stats)
+      V48.state.filledBees = filledBees
+      V48.state.hasPopStar = hasPopStar
+      V48.state.hasAnySSA = hasAnySSA
+      V48.state.starAmuletTier = currentStarTier
+      V48.state.amuletStatsReadable = amuletStatsReadable
+
       local hiveInfo = V48.Hive.analyzeHive(stats, curHive, eggs)
       local questInfo = V48.Quests.analyzeQuests(stats)
-      local hasPopStar = V48.Hive.checkEquippedSSA(stats)
       local hasPetalBelt = hasOwnedItem(stats, "Petal Belt", "Accessory", "Belt")
       local hasPetalWand = hasOwnedItem(stats, "Petal Wand", "Collector", "Collector")
 
-      V48.state.filledBees = filledBees
-      V48.state.hasPopStar = hasPopStar
+      V48.state.hasGummy = hiveInfo.hasGummy
       V48.state.hasPetalBelt = hasPetalBelt
       V48.state.hasPetalWand = hasPetalWand
       V48.state.buckoQuests = questInfo.buckoDone
@@ -8066,8 +8738,43 @@ task.spawn(function()
         stats, eggs, filledBees, totalSlots, emptyCell, hiveInfo, questInfo, hasPopStar
       )
 
-      -- 0A-2. Module 6 Full Dynamic Atlas v1.0 Sync (Split liveSig vs persistent jsonSig!)
-      local atlasPayload = V48.Atlas.buildSyncPayload(stats, eggs, filledBees, hiveInfo, questInfo)
+      -- One-time SSA/Gifted stats diagnostic dump if unreadable or 40B+ stuck below 40G
+      if (not V48.state.ssaStatsDebugDumped) and writefile
+        and ((filledBees >= 25 and not amuletStatsReadable)
+          or (filledBees >= 40 and not hasAnySSA and hiveInfo.giftedTypesDiscovered < 40)) then
+        V48.state.ssaStatsDebugDumped = true
+        pcall(function()
+          local dLines = {
+            "=== CUSTOM_PROG v57 SSA/GIFTED STATS DEBUG ===",
+            "Bees=" .. tostring(filledBees) .. " GiftedDisc=" .. tostring(hiveInfo.giftedTypesDiscovered)
+              .. " Tier=" .. tostring(currentStarTier) .. " Readable=" .. tostring(amuletStatsReadable),
+          }
+          for k, v in pairs(stats) do
+            local lk = string.lower(tostring(k))
+            if string.find(lk, "amulet", 1, true) or string.find(lk, "gifted", 1, true) or string.find(lk, "discover", 1, true) then
+              if type(v) == "table" then
+                local sub = {}
+                local n = 0
+                for sk, sv in pairs(v) do
+                  n = n + 1
+                  if n <= 20 then table.insert(sub, tostring(sk) .. "=" .. tostring(sv)) end
+                end
+                table.insert(dLines, tostring(k) .. ": {" .. table.concat(sub, ", ") .. "}")
+              else
+                table.insert(dLines, tostring(k) .. " = " .. tostring(v))
+              end
+            end
+          end
+          writefile("CUSTOM_PROG_SSA_STATS_DEBUG.txt", table.concat(dLines, "\n"))
+        end)
+      end
+
+      -- 49-Bot Discord Milestones & Stuck-Bot Watchdog
+      V48.Webhook.checkMilestones(stats, filledBees, hiveInfo)
+      V48.Webhook.checkStuckWatchdog(honey, filledBees, hiveInfo)
+
+      -- 0A-2. Atlas v1.0 Field Sync (default SYNC_ATLAS_ADVANCED=false -> ONLY proven 4 field string keys!)
+      local atlasPayload = CONFIG.SYNC_ATLAS_ADVANCED and V48.Atlas.buildSyncPayload(stats, eggs, filledBees, hiveInfo, questInfo) or nil
       syncAtlasFieldsForBees(filledBees, atlasPayload)
 
       -- 0A-3. Event Bee Eggs (Tabby -> Cobalt -> Festive) & Silver/Gold Eggs sa REAL Empty Hive Slots lang
@@ -8094,7 +8801,8 @@ task.spawn(function()
         return
       end
 
-      -- 0C-2. Module 6.3 Quest & Spirit Petal #3 Routing (Nectar Condenser cleanly delegated to Atlas via sync!)
+      -- 0C-2. Clean-Account Pure-Remote Dispensers (NO group required) & Module 6.3 Quest/Petal #3 Routing
+      V48.Dispensers.runCleanDispensers(toyEvent, filledBees, hiveInfo, questInfo)
       V48.Quests.runQuestAndKeyItemRouting(stats, eggs, events, statsEvent)
 
       local mainGearBlenderNeeds = {}
@@ -8116,16 +8824,23 @@ task.spawn(function()
       local vicTag = (V48.state.viciousDiag ~= "") and (" | " .. V48.state.viciousDiag) or ""
       local liveBlendTag = ((bCntHud > 0 and bShortHud ~= "") and (" | B:" .. tostring(bCntHud) .. "x" .. bShortHud) or "") .. vicTag
 
-      -- 0D. Parallel Auto-Buy Sprinklers (Basic -> Silver -> Golden -> Diamond -> Supreme Saturator [PopStar+43B])
+      -- 0D. Parallel Auto-Buy Sprinklers (v57 Anti-Honey-Steal Gates + 1.15x NextQueueHoneyCost Floor)
       if CONFIG.BUY_SPRINKLERS then
+        local hasPortOHive = hasOwnedItem(stats, "Port-O-Hive", "Container", "Container")
         for _, sp in ipairs(SPRINKLERS) do
           local gateOK = (filledBees >= sp.minBees)
+            and ((not sp.needPortOHive) or hasPortOHive)
             and ((not sp.needBluePortOHive) or hasBluePortOHive)
             and ((not sp.needPorcelain) or hasPorcelainHive)
+            and ((not sp.needBubbleMask) or hasBubbleMask)
+            and ((not sp.needDiamondMask) or hasDiamondMask)
             and ((not sp.needPopStar) or hasPopStar)
           if gateOK and not hasOwnedItem(stats, sp.name, sp.cat, sp.slot) then
-            if honey >= (sp.cost or 0) then
-              if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot, sp.cost) then
+            local spCost = sp.cost or 0
+            local spHoneyFloor = math.max(spCost, math.floor((V48.state.nextQueueHoneyCost or 0) * 1.15) + spCost)
+            local canAffordSp = (honey >= spHoneyFloor) or (sp.name == "Basic Sprinkler" and honey >= 2500000)
+            if canAffordSp then
+              if buyItem(itemEvent, statsEvent, sp.name, sp.cat, sp.slot, spCost) then
                 setStatus("Bought " .. sp.name .. "!")
                 return
               end
@@ -8203,12 +8918,13 @@ task.spawn(function()
 
         if not stepSkipped then
           if step.type == "ssa_popstar" then
-            if (not hasPopStar) and hiveInfo.giftedTypesDiscovered >= (step.minGiftedTypes or 40) then
+            local ssaDone = (CONFIG.ONE_ROLL_PER_STAR_AMULET and hasAnySSA) or hasPopStar
+            if (not ssaDone) and hasDiamondMask and hiveInfo.giftedTypesDiscovered >= (step.minGiftedTypes or 40) then
               if not statusShown then
                 statusShown = true
-                setStatus("SSA Pop Star (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "/40G) | " .. fmtNum(honey) .. "/10.0B" .. liveBlendTag)
+                setStatus("Supreme Star Amulet (" .. tostring(hiveInfo.giftedTypesDiscovered) .. "/40G) | " .. fmtNum(honey) .. "/10.0B" .. liveBlendTag)
               end
-              if V48.Hive.runSSARoller(statsEvent, hiveInfo, honey) then
+              if V48.Hive.runStarAmuletLadder(toyEvent, statsEvent, stats, hiveInfo, filledBees, honey, true) then
                 return
               end
               break
@@ -8383,8 +9099,10 @@ task.spawn(function()
         end
       end
 
-      -- 2B. Module 5 Hive Automation (Server-Verified Star Egg 29/29 -> Gifted Basic Roller -> 29-Type Collector -> 40B+ Fav Fruit -> Strict Hive Comp)
+      -- 2B. Module 5 Star Amulet Ladder (1x/tier, Bronze->Silver->Gold->Diamond->1x Supreme) & Hive Automation
+      if V48.Hive.runStarAmuletLadder(toyEvent, statsEvent, stats, hiveInfo, filledBees, honey, false) then return end
       if V48.Hive.runStarEggGuardHatch(curHive, hiveInfo, hatchEvent, eggs) then return end
+      if V48.Hive.runHiveTreatLeveler(curHive, hiveInfo, itemEvent, hatchEvent, statsEvent, stats, eggs, filledBees, honey) then return end
       if V48.Hive.runGiftedBasicRoller(curHive, hiveInfo, itemEvent, hatchEvent, statsEvent, stats, filledBees, honey) then return end
       if V48.Hive.runGifted29Collector(curHive, hiveInfo, itemEvent, toyEvent, hatchEvent, statsEvent, stats, eggs, filledBees, honey) then return end
       if V48.Hive.runFavFruitMythicGifting(curHive, hiveInfo, hatchEvent, stats, eggs, filledBees, cumulativeProtected) then return end
@@ -8430,7 +9148,11 @@ task.spawn(function()
       end
     end)
     if not okLoop and errLoop then
-      setStatus("Err: " .. string.sub(tostring(errLoop), 1, 28))
+      local errStr = tostring(errLoop)
+      setStatus("Err: " .. string.sub(errStr, 1, 28))
+      if V48.cooldownReady("wh_loop_err", 1800) then
+        V48.Webhook.send("Main Loop Runtime Error", "```" .. string.sub(errStr, 1, 400) .. "```", 15158332)
+      end
     end
   end
 end)
