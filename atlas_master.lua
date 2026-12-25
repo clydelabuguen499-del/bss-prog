@@ -1,10 +1,12 @@
 -- ==========================================
--- ATLAS MAX-STABILITY v4.9 (SAFE AUTO SMALL SERVER + ZERO-FALSE-REJOIN)
--- FIXES IN v4.9:
---   + AUTO_SMALL_SERVER = true (re-enabled!) WITH 180s Hop Cooldown (max 1 hop, zero hop loops)
---   + Safe 10-30s hop delay + CoreStats load wait before hopping (prevents Session Locked)
---   + Keeps all v4.8 anti-false-rejoin fixes (strict disconnect check, no RJ:BLANK / RJ:NOFARM)
---   + Saves last rejoin reason to atlas_last_rejoin.txt & shows P=<tag> on boot pill
+-- ATLAS MAX-STABILITY v5.0 (AUTO RED CANNON + SAFE SMALL SERVER + ZERO-FALSE-REJOIN)
+-- NEW IN v5.0:
+--   + AUTO_RED_CANNON = true: automatically enables "Use Red Cannon" on all 49 bots every boot/rejoin!
+--     * Layer 1: Safely patches existing Atlas Workspace JSON configs (false -> true) before boot
+--     * Layer 2: Checks global Atlas Toggles/Flags tables if exposed in getgenv() / _G
+--     * Layer 3: Live Atlas UI auto-checker at +4s, +14s, +28s (never unchecks if already ON)
+--   + Keeps all v4.9 fixes (Safe Auto Small Server w/ 180s cooldown, 60fps boot boost,
+--     official GitHub Releases safe 1.0, 105s Session-Locked cooldown, zero false rejoins)
 -- ==========================================
 local CONFIG = {
     PLACE_ID            = 1537690962,
@@ -19,6 +21,7 @@ local CONFIG = {
     SETTLE_BEFORE_15FPS = 12,    -- Seconds at 60 FPS after Atlas opens so config/hive claim finish
     HIDE_CHAT_GUI       = true,  -- Hides Chat/Emotes/PlayerList/Backpack
     SHIFT_HONEY_BAR     = true,  -- Shifts Honey/Pollen bar right
+    AUTO_RED_CANNON     = true,  -- Auto-enables 'Use Red Cannon' in Atlas after every rejoin
     HONEY_OFFSET_X      = 75,
 
     -- GPU & Memory Reducers (3D stays ON, normal visible map)
@@ -30,7 +33,7 @@ local CONFIG = {
 
     -- Official Safe 1.0 Loader & Gentle Watchdogs (No False Rejoins)
     ATLAS_URL           = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
-    CACHE_FILE          = "atlas_cache_v49.lua",
+    CACHE_FILE          = "atlas_cache_v50.lua",
     LAST_REJOIN_FILE    = "atlas_last_rejoin.txt",
     HOP_TS_FILE         = "atlas_last_hop_ts.txt",
     BOOT_TIMEOUT        = 75,    -- Rejoin if Character/CoreStats freezes at loading screen
@@ -53,8 +56,8 @@ end
 if game.PlaceId ~= CONFIG.PLACE_ID then return end
 
 local env = (getgenv and getgenv()) or _G
-if env.ATLAS_MAX_V49 then return end
-env.ATLAS_MAX_V49 = true
+if env.ATLAS_MAX_V50 then return end
+env.ATLAS_MAX_V50 = true
 env.ATLAS_BOOT_READY = false
 
 -- Wipe stale cache files from older versions
@@ -62,7 +65,7 @@ if delfile and isfile then
     for _, oldFile in ipairs({
         "atlas_cache_v4.lua", "atlas_cache_v4_ts.txt",
         "atlas_cache_v43.lua", "atlas_cache_v44.lua",
-        "atlas_cache_v45.lua", "atlas_cache_v46.lua", "atlas_cache_v47.lua", "atlas_cache_v48.lua",
+        "atlas_cache_v45.lua", "atlas_cache_v46.lua", "atlas_cache_v47.lua", "atlas_cache_v48.lua", "atlas_cache_v49.lua",
     }) do
         pcall(function()
             if isfile(oldFile) then delfile(oldFile) end
@@ -119,9 +122,10 @@ local isReconnecting     = false
 local reconnectFailed    = false
 local failedJobIds       = {}
 local atlasLoaded        = false
+local atlasGuiRef        = nil
 local fpsLockedTo15      = false
 local statusLabel        = nil
-local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A4.9: P=" .. prevRejoinTag) or "A4.9: BOOT"
+local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.0: P=" .. prevRejoinTag) or "A5.0: BOOT"
 local lastStatusColor    = (prevRejoinTag ~= "NONE") and Color3.fromRGB(115, 72, 24) or Color3.fromRGB(24, 28, 34)
 
 -- Deterministic 49-bot stagger derived from UserId
@@ -273,7 +277,7 @@ local function triggerReconnect(reason, shortTag)
     teleportMode = "reconnect"
     local tag = shortTag or "REJOIN"
     logRejoinReason(tag, reason)
-    setStatus("A4.9: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
+    setStatus("A5.0: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
 
     task.spawn(function()
         local lowerMsg = string.lower(tostring(reason or ""))
@@ -281,7 +285,7 @@ local function triggerReconnect(reason, shortTag)
             or string.find(lowerMsg, "player file", 1, true)
             or string.find(lowerMsg, "few minutes", 1, true) then
             local lockWait = (CONFIG.SESSION_LOCK_DELAY or 105) + math.random(0, 15)
-            setStatus("A4.9: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
+            setStatus("A5.0: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
             task.wait(lockWait)
         elseif string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
             task.wait(25)
@@ -479,7 +483,7 @@ local function hopIfCrowded()
 
     -- Wait 10-30s AND ensure CoreStats loaded before leaving so BSS won't Session-Lock
     if prevRejoinTag == "NONE" then
-        setStatus("A4.9: HOP WAIT")
+        setStatus("A5.0: HOP WAIT")
     end
     task.wait(hopDelay)
 
@@ -493,7 +497,7 @@ local function hopIfCrowded()
         return
     end
 
-    setStatus("A4.9: HOPPING")
+    setStatus("A5.0: HOPPING")
     local url = "https://games.roblox.com/v1/games/"
         .. tostring(CONFIG.PLACE_ID)
         .. "/servers/Public?sortOrder=Asc&limit=100"
@@ -572,7 +576,7 @@ local gateDeadline = os.clock() + CONFIG.BOOT_TIMEOUT
 local playerGui, coreStats, rootPart = nil, nil, nil
 
 if prevRejoinTag == "NONE" then
-    setStatus("A4.9: SYNC")
+    setStatus("A5.0: SYNC")
 end
 while os.clock() < gateDeadline do
     if isReconnecting then return end
@@ -706,6 +710,7 @@ local function checkAtlasState(baseline)
                                             sideMatched[kw] = true
                                             sideHits = sideHits + 1
                                             if sideHits >= 2 then
+                                                atlasGuiRef = g
                                                 return "full"
                                             end
                                         end
@@ -729,10 +734,395 @@ local function checkAtlasState(baseline)
     return "none"
 end
 
+-- ==========================================
+-- AUTO "USE RED CANNON" ENABLER (3-LAYER: WORKSPACE JSON + ENV FLAGS + LIVE UI)
+-- ==========================================
+local function normKey(s)
+    return (string.lower(tostring(s or "")):gsub("[^%w]", ""))
+end
+
+local function isRedCannonKey(k)
+    local nk = normKey(k)
+    return nk == "useredcannon" or nk == "redcannon" or nk == "autoredcannon"
+end
+
+-- Layer 1: Pre-boot Workspace JSON patcher (only modifies valid JSON inside Atlas folders/files)
+local function patchRedCannonInTable(tbl, visited)
+    if type(tbl) ~= "table" or visited[tbl] then return false end
+    visited[tbl] = true
+    local changed = false
+    for k, v in pairs(tbl) do
+        if type(k) == "string" and isRedCannonKey(k) then
+            if v == false then
+                tbl[k] = true
+                changed = true
+            elseif type(v) == "table" then
+                for _, field in ipairs({ "Value", "State", "Enabled", "Toggled", "CurrentValue", "Checked", "value", "state", "enabled" }) do
+                    if v[field] == false then
+                        v[field] = true
+                        changed = true
+                    end
+                end
+            end
+        elseif type(v) == "table" then
+            if patchRedCannonInTable(v, visited) then
+                changed = true
+            end
+        end
+    end
+    return changed
+end
+
+local function patchAtlasWorkspaceConfigs()
+    if not CONFIG.AUTO_RED_CANNON then return end
+    if not (listfiles and readfile and writefile) then return end
+
+    local function scanPath(dir, depth)
+        if depth > 3 then return end
+        local okList, entries = pcall(listfiles, dir)
+        if not okList or type(entries) ~= "table" then return end
+
+        for _, rawPath in ipairs(entries) do
+            if type(rawPath) == "string" then
+                local lowerPath = string.lower(rawPath)
+                local isAtlasPath = string.find(lowerPath, "atlas", 1, true) ~= nil
+                local isOwnHelper = string.find(lowerPath, "atlas_cache_", 1, true) ~= nil
+                    or string.find(lowerPath, "atlas_last_", 1, true) ~= nil
+                    or string.find(lowerPath, "atlas_master", 1, true) ~= nil
+
+                if isAtlasPath and not isOwnHelper then
+                    local okDir, isDir = false, false
+                    if isfolder then
+                        okDir, isDir = pcall(isfolder, rawPath)
+                    end
+                    if okDir and isDir then
+                        scanPath(rawPath, depth + 1)
+                    else
+                        local isJsonLike = lowerPath:sub(-5) == ".json"
+                            or lowerPath:sub(-4) == ".txt"
+                            or lowerPath:sub(-4) == ".cfg"
+                            or lowerPath:sub(-6) == ".atlas"
+                        if isJsonLike then
+                            local okRd, content = pcall(readfile, rawPath)
+                            if okRd and type(content) == "string" and #content >= 2 then
+                                local trim = content:match("^%s*(.-)%s*$") or ""
+                                if trim:sub(1, 1) == "{" or trim:sub(1, 1) == "[" then
+                                    local okDec, decoded = pcall(function()
+                                        return HttpService:JSONDecode(content)
+                                    end)
+                                    if okDec and type(decoded) == "table" then
+                                        if patchRedCannonInTable(decoded, {}) then
+                                            local okEnc, encoded = pcall(function()
+                                                return HttpService:JSONEncode(decoded)
+                                            end)
+                                            if okEnc and type(encoded) == "string" and #encoded >= 2 then
+                                                pcall(writefile, rawPath, encoded)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    pcall(scanPath, "", 0)
+end
+
+-- Layer 2: Check global Toggles / Flags tables if Atlas exposes them in getgenv() / _G
+local function tryEnableRedCannonInEnv()
+    local roots = { env, _G }
+    local containerNames = { "Toggles", "Flags", "Options", "Atlas", "AtlasConfig", "Settings", "Config", "Library", "Window" }
+
+    local function inspectTable(tbl, depth, visited)
+        if type(tbl) ~= "table" or depth > 2 or visited[tbl] then return false end
+        visited[tbl] = true
+        for k, v in pairs(tbl) do
+            if type(k) == "string" and isRedCannonKey(k) then
+                if v == false then
+                    pcall(function() tbl[k] = true end)
+                    return true
+                elseif v == true then
+                    return true
+                elseif type(v) == "table" then
+                    local cur = v.Value
+                    if cur == nil then cur = v.State end
+                    if cur == nil then cur = v.Enabled end
+                    if cur == nil then cur = v.CurrentValue end
+                    if cur == true then
+                        return true
+                    elseif cur == false then
+                        if type(v.SetValue) == "function" then
+                            local ok = pcall(function() v:SetValue(true) end)
+                            if ok then return true end
+                        elseif type(v.Set) == "function" then
+                            local ok = pcall(function() v:Set(true) end)
+                            if ok then return true end
+                        end
+                        pcall(function()
+                            if v.Value == false then v.Value = true end
+                            if v.State == false then v.State = true end
+                            if v.Enabled == false then v.Enabled = true end
+                            if v.CurrentValue == false then v.CurrentValue = true end
+                        end)
+                        return true
+                    end
+                end
+            elseif depth < 2 and type(v) == "table" and type(k) == "string" then
+                local lk = string.lower(k)
+                if string.find(lk, "toggle", 1, true)
+                    or string.find(lk, "flag", 1, true)
+                    or string.find(lk, "option", 1, true)
+                    or string.find(lk, "atlas", 1, true)
+                    or string.find(lk, "setting", 1, true)
+                    or string.find(lk, "config", 1, true) then
+                    if inspectTable(v, depth + 1, visited) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local visited = {}
+    for _, root in ipairs(roots) do
+        if type(root) == "table" then
+            for _, cname in ipairs(containerNames) do
+                local sub = rawget(root, cname)
+                if type(sub) == "table" and inspectTable(sub, 0, visited) then
+                    return true
+                end
+            end
+            if inspectTable(root, 1, visited) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Layer 3: Live Atlas UI auto-checker (reads Atlas checkbox checkmark state before clicking!)
+local function findAtlasGuiLive()
+    if atlasGuiRef and atlasGuiRef.Parent then
+        return atlasGuiRef
+    end
+    for _, container in ipairs(getGuiContainers()) do
+        local guis = {}
+        collectScreenGuis(container, guis)
+        for _, g in ipairs(guis) do
+            if g.Name ~= "AtlasV4Status" then
+                local okDesc, desc = pcall(function() return g:GetDescendants() end)
+                if okDesc and type(desc) == "table" and #desc >= CONFIG.MIN_ATLAS_GUI_DESC then
+                    for _, obj in ipairs(desc) do
+                        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                            local okT, t = pcall(function() return obj.Text end)
+                            if okT and type(t) == "string" and string.find(string.lower(t), "atlas", 1, true) then
+                                atlasGuiRef = g
+                                return g
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function isToggleRowChecked(row, labelObj)
+    for _, attr in ipairs({ "Checked", "Value", "State", "Enabled", "Toggled" }) do
+        local okA, av = pcall(function() return row:GetAttribute(attr) end)
+        if okA and type(av) == "boolean" then
+            return av
+        end
+    end
+    local okDesc, desc = pcall(function() return row:GetDescendants() end)
+    if not okDesc or type(desc) ~= "table" then return nil end
+
+    for _, d in ipairs(desc) do
+        if d:IsA("BoolValue") then
+            return d.Value
+        end
+    end
+
+    for _, d in ipairs(desc) do
+        if d ~= labelObj then
+            if d:IsA("TextLabel") or d:IsA("TextButton") then
+                local okV, vis = pcall(function() return d.Visible end)
+                local okTr, tr = pcall(function() return d.TextTransparency end)
+                local okTxt, txt = pcall(function() return d.Text end)
+                if okV and vis and (not okTr or tr < 0.6) and okTxt and type(txt) == "string" then
+                    local trimmed = txt:match("^%s*(.-)%s*$") or ""
+                    if trimmed ~= "" and #trimmed <= 4 and not string.find(string.lower(trimmed), "red", 1, true) then
+                        return true
+                    end
+                end
+            elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+                local okV, vis = pcall(function() return d.Visible end)
+                local okTr, tr = pcall(function() return d.ImageTransparency end)
+                local okImg, img = pcall(function() return d.Image end)
+                local okSc, sc = pcall(function() return d.ScaleType end)
+                local isNineSlice = okSc and sc == Enum.ScaleType.Slice
+                if okV and vis and (not okTr or tr < 0.6) and okImg and type(img) == "string" and img ~= "" and not isNineSlice then
+                    return true
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+local function fireSingleClick(guiObj)
+    -- Prefer getconnections (fires only ONE wired event type so we never double-toggle or hit dead buttons)
+    if getconnections then
+        for _, sigName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
+            local okSig, sig = pcall(function() return guiObj[sigName] end)
+            if okSig and sig then
+                local okC, conns = pcall(getconnections, sig)
+                if okC and type(conns) == "table" and #conns > 0 then
+                    for _, c in ipairs(conns) do
+                        pcall(function() c:Fire() end)
+                    end
+                    if sigName == "MouseButton1Down" then
+                        local okUp, upSig = pcall(function() return guiObj.MouseButton1Up end)
+                        if okUp and upSig then
+                            local okCU, uConns = pcall(getconnections, upSig)
+                            if okCU and type(uConns) == "table" then
+                                for _, c in ipairs(uConns) do
+                                    pcall(function() c:Fire() end)
+                                end
+                            end
+                        end
+                    end
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    if firesignal then
+        for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
+            local okSig, sig = pcall(function() return guiObj[sigName] end)
+            if okSig and sig then
+                local okF = pcall(firesignal, sig)
+                if okF then return true end
+            end
+        end
+    end
+
+    return false
+end
+
+local function tryClickRedCannonUI()
+    local g = findAtlasGuiLive()
+    if not g then return "no_gui" end
+
+    local okDesc, desc = pcall(function() return g:GetDescendants() end)
+    if not okDesc or type(desc) ~= "table" then return "no_gui" end
+
+    local targetLabel = nil
+    for _, obj in ipairs(desc) do
+        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+            local okT, txt = pcall(function() return obj.Text end)
+            if okT and type(txt) == "string" and #txt > 0 and #txt <= 34 then
+                local low = string.lower(txt)
+                if string.find(low, "red cannon", 1, true) then
+                    targetLabel = obj
+                    break
+                end
+            end
+        end
+    end
+
+    if not targetLabel then return "not_found" end
+
+    local row = targetLabel.Parent
+    if row and not row:IsA("GuiObject") then row = nil end
+    if row and row.Parent and row.Parent:IsA("GuiObject") then
+        local hasSiblingBtn = false
+        for _, ch in ipairs(row:GetDescendants()) do
+            if ch ~= targetLabel and (ch:IsA("GuiButton") or ch:IsA("ImageLabel") or ch:IsA("Frame")) then
+                hasSiblingBtn = true
+                break
+            end
+        end
+        if not hasSiblingBtn then
+            row = row.Parent
+        end
+    end
+    if not row then row = targetLabel end
+
+    -- If already checked, NEVER click it (prevents accidental toggle OFF)
+    local alreadyOn = isToggleRowChecked(row, targetLabel)
+    if alreadyOn == true then
+        return "already_on"
+    end
+
+    local smallBtns, otherBtns = {}, {}
+    local function addBtn(b)
+        if not (b and b:IsA("GuiButton")) then return end
+        local okSz, sz = pcall(function() return b.AbsoluteSize end)
+        if okSz and sz and sz.X > 0 and sz.X <= 65 and sz.Y > 0 and sz.Y <= 65 then
+            table.insert(smallBtns, b)
+        else
+            table.insert(otherBtns, b)
+        end
+    end
+
+    if row:IsA("GuiButton") then addBtn(row) end
+    for _, ch in ipairs(row:GetDescendants()) do
+        if ch:IsA("GuiButton") then addBtn(ch) end
+    end
+    if #smallBtns == 0 and #otherBtns == 0 and targetLabel:IsA("GuiButton") then
+        addBtn(targetLabel)
+    end
+
+    local candidates = {}
+    for _, b in ipairs(smallBtns) do table.insert(candidates, b) end
+    for _, b in ipairs(otherBtns) do table.insert(candidates, b) end
+
+    for _, btn in ipairs(candidates) do
+        if fireSingleClick(btn) then
+            task.wait(0.45)
+            if isToggleRowChecked(row, targetLabel) == true then
+                return "enabled"
+            end
+        end
+    end
+
+    return "clicked_unverified"
+end
+
+local function ensureRedCannonEnabled()
+    if not CONFIG.AUTO_RED_CANNON or isReconnecting then return end
+    task.spawn(function()
+        local checkpoints = { 4, 10, 14 }
+        for _, gap in ipairs(checkpoints) do
+            task.wait(gap)
+            if isReconnecting then return end
+            local uiRes = tryClickRedCannonUI()
+            if uiRes == "enabled" then
+                setStatus("A5.0: CANNON ON", Color3.fromRGB(22, 110, 68))
+            elseif uiRes == "not_found" or uiRes == "clicked_unverified" then
+                tryEnableRedCannonInEnv()
+            end
+        end
+    end)
+end
+
+-- Layer 1 runs BEFORE Atlas executes so any saved config already has Use Red Cannon = true
+patchAtlasWorkspaceConfigs()
+
 local remaining = netDelay - (os.clock() - bootStart)
 if remaining > 0 then
     if prevRejoinTag == "NONE" then
-        setStatus("A4.9: WAIT " .. tostring(math.ceil(remaining)) .. "s")
+        setStatus("A5.0: WAIT " .. tostring(math.ceil(remaining)) .. "s")
     end
     task.wait(remaining)
 end
@@ -752,7 +1142,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             atlasLoaded = true
             break
         elseif preState == "home_only" then
-            setStatus("A4.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.0: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas partial load: Home tab only (missing Farming/Combat)", "RJ:HOME")
             return
         end
@@ -761,7 +1151,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
     local chunk = nil
     local usedCacheThisTry = false
 
-    setStatus("A4.9: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
+    setStatus("A5.0: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
     local okNet, source = httpGetWithTimeout(CONFIG.ATLAS_URL, 15)
     if okNet then
         chunk = validateLua(source)
@@ -776,7 +1166,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             chunk = validateLua(fallbackSrc)
             if chunk then
                 usedCacheThisTry = true
-                setStatus("A4.9: CACHE " .. tostring(attempt))
+                setStatus("A5.0: CACHE " .. tostring(attempt))
             end
         end
     end
@@ -803,7 +1193,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             elseif state == "home_only" and not sawShell then
                 sawShell = true
                 shellSeenAt = os.clock()
-                setStatus("A4.9: TABS WAIT", Color3.fromRGB(135, 95, 20))
+                setStatus("A5.0: TABS WAIT", Color3.fromRGB(135, 95, 20))
             end
         end
 
@@ -811,7 +1201,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             break
         elseif sawShell then
             if usedCacheThisTry then clearCache() end
-            setStatus("A4.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.0: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas stuck on Home-only after " .. tostring(CONFIG.SIDEBAR_WAIT_SEC) .. "s", "RJ:HOME")
             return
         elseif usedCacheThisTry then
@@ -822,7 +1212,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
 
     if attempt < CONFIG.MAX_LOAD_ATTEMPTS then
         local waitGap = backoffSchedule[attempt] or 20
-        setStatus("A4.9: RETRY " .. tostring(waitGap) .. "s")
+        setStatus("A5.0: RETRY " .. tostring(waitGap) .. "s")
         task.wait(waitGap)
     end
 end
@@ -832,16 +1222,17 @@ if not atlasLoaded then
     return
 end
 
--- Release LOADER_PROG.lua handshake
+-- Release LOADER_PROG.lua handshake & start Auto "Use Red Cannon" verifier
 env.ATLAS_BOOT_READY = true
-setStatus((prevRejoinTag ~= "NONE") and ("A4.9: P=" .. prevRejoinTag) or "A4.9: SETTLE", Color3.fromRGB(28, 86, 118))
+ensureRedCannonEnabled()
+setStatus((prevRejoinTag ~= "NONE") and ("A5.0: P=" .. prevRejoinTag) or "A5.0: SETTLE", Color3.fromRGB(28, 86, 118))
 
 task.spawn(function()
     task.wait(CONFIG.SETTLE_BEFORE_15FPS)
     if isReconnecting then return end
     fpsLockedTo15 = true
     applyFPS(CONFIG.FPS_CAP)
-    setStatus("A4.9: OK 15fps", Color3.fromRGB(22, 92, 46))
+    setStatus("A5.0: OK 15fps", Color3.fromRGB(22, 92, 46))
 
     while not isReconnecting do
         task.wait(30)
@@ -1101,7 +1492,7 @@ task.spawn(function()
         end
         if isReconnecting then return end
         if not farmConfirmed then
-            setStatus("A4.9: NO FARM!", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.0: NO FARM!", Color3.fromRGB(160, 75, 20))
             triggerReconnect("First-farm timeout", "RJ:NOFARM")
             return
         end
@@ -1124,7 +1515,7 @@ task.spawn(function()
         local okMem, memMb = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
         if okMem and type(memMb) == "number" then
             if fpsLockedTo15 and not isReconnecting then
-                setStatus("A4.9: 15f " .. tostring(math.floor(memMb)) .. "M", Color3.fromRGB(22, 92, 46))
+                setStatus("A5.0: 15f " .. tostring(math.floor(memMb)) .. "M", Color3.fromRGB(22, 92, 46))
             end
             if CONFIG.MAX_RAM_MB > 0 then
                 if memMb >= CONFIG.MAX_RAM_MB then
