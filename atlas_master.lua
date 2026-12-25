@@ -1,5 +1,12 @@
 -- ==========================================
--- ATLAS MAX-STABILITY v4.3 (49-BOT CENTRALIZED EDITION)
+-- ATLAS MAX-STABILITY v4.6 (49-BOT CENTRALIZED EDITION)
+--   + Fixed random mid-farm rejoins: MAX_RAM_MB = 0 by default (850MB false-triggered on BSS Android)
+--   + Shows live RAM on green pill (A4.6: 15fps 940M) & exact rejoin reason tag (RJ:ERR / RJ:STUCK / RJ:RAM / RJ:4H)
+--   + Added visible-prompt guard so hidden/empty ErrorPrompts never false-rejoin
+--   + Session-Locked Auto-Cooldown (waits ~100s on 'Session locked' instead of 10s loop)
+--   + Early-Kick Guard (catches loading-screen kicks even if game:IsLoaded() stalls)
+--   + Switched ATLAS_URL to official GitHub Releases (faster, no ScriptBlox rate-limits)
+--   + Uses safe walk-only 1.0 release by default (old tween build is flagged detected)
 -- FIXES IN v4.3:
 --   + 60 FPS Boot Boost: keeps 60 FPS while Atlas loads its 15s catalogue & config,
 --     then drops to 15 FPS AFTER full load (fixes slow Redfinger 15s timeout / blank panel)
@@ -7,7 +14,7 @@
 --   + Fresh-first loader + wipes stale v4.1/v4.2 cache (fixes "still broken after rejoin")
 --   + Strict Catalogue + Content Verifier (catches both Home-only AND blank black panel)
 --   + Fast 120s First-Farm Gate (rejoins in 2m if bot sits at 0 pollen doing nothing)
---   + Status pill moved to Y=114 with "A4.3:" label (zero overlap with PROG HUD)
+--   + Status pill moved to Y=114 with "A4.6:" label (zero overlap with PROG HUD)
 -- ==========================================
 local CONFIG = {
     PLACE_ID            = 1537690962,
@@ -15,6 +22,7 @@ local CONFIG = {
     MAX_PLAYERS         = 3,     -- Stay if <= 3 players total
     AUTO_RECONNECT      = true,  -- Auto-rejoin on disconnect / ErrorPrompt / dead boot
     RECONNECT_DELAY     = 10,    -- Base seconds before rejoin (+0-5s random)
+    SESSION_LOCK_DELAY  = 100,   -- Cooldown on BSS 'Session locked' so save file unlocks
     BOOT_FPS_CAP        = 60,    -- Full speed during Atlas 15s catalogue/config boot
     FPS_CAP             = 15,    -- Locked 15 FPS after Atlas settles (3D always ON)
     SETTLE_BEFORE_15FPS = 12,    -- Seconds at 60 FPS after Atlas opens so config/hive claim finish
@@ -26,35 +34,44 @@ local CONFIG = {
     SKY_CAMERA_CULL     = false, -- Keep false so map/bot stay visible (true = blank sky cull)
     CAMERA_FOV          = 5,     -- Used only if SKY_CAMERA_CULL = true
     HIDE_BEES           = true,  -- Hides bee meshes/wings via LocalTransparencyModifier
-    MAX_RAM_MB          = 850,   -- Rejoin before Android OOM kills clone (0 = off)
+    MAX_RAM_MB          = 0,     -- Off by default (BSS Android normally uses 900-1200MB; set e.g. 1500 after checking pill)
     MAX_SESSION_MINS    = 240,   -- Staggered memory-flush rejoin (4h + per-bot offset; 0 = off)
 
     -- Fresh-First Loader, Catalogue Verifier & Dual Watchdog
-    ATLAS_URL           = "https://scriptblox.com/raw/Bee-Swarm-Simulator-Atlas-BSS-39753",
+    -- Official safe 1.0 release (NO tween; safe for 49-bot fleet)
+    ATLAS_URL           = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
+    -- HIGH DETECTION RISK (old tween build — do NOT use on main/49-bot fleet):
+    -- ATLAS_URL        = "https://github.com/Chris12089/atlasbss/releases/download/v1.0/old-script-detected.lua",
     CACHE_FIRST         = false, -- Always fetch fresh first; cache is offline fallback only
-    CACHE_FILE          = "atlas_cache_v43.lua",
+    CACHE_FILE          = "atlas_cache_v46.lua",
     BOOT_TIMEOUT        = 60,    -- Rejoin if Character/CoreStats freezes at loading screen
     MAX_LOAD_ATTEMPTS   = 5,     -- Retries when Atlas fails to spawn at all
     CATALOGUE_WAIT_SEC  = 35,    -- Full wait after Atlas shell spawns for tabs + content to load
     MIN_ATLAS_GUI_DESC  = 15,    -- Minimum descendants to detect Atlas UI shell
     MIN_FULL_UI_DESC    = 110,   -- Descendant count fallback indicating populated tab pages
-    FIRST_FARM_TIMEOUT  = 120,   -- Rejoin in 2m if bot never moves/farms after A4.3: OK
+    FIRST_FARM_TIMEOUT  = 120,   -- Rejoin in 2m if bot never moves/farms after A4.6: OK
     STUCK_TIMEOUT       = 360,   -- 6 mins unchanged Position + Honey + Pollen -> rejoin
 }
 
 local bootStart = os.clock()
 
-repeat task.wait(0.5) until game:IsLoaded()
+local _earlyGui = game:GetService("GuiService")
+local _loadDeadline = os.clock() + 25
+while not game:IsLoaded() and os.clock() < _loadDeadline do
+    local okErr, errMsg = pcall(function() return _earlyGui:GetErrorMessage() end)
+    if okErr and type(errMsg) == "string" and errMsg ~= "" then break end
+    task.wait(0.5)
+end
 if game.PlaceId ~= CONFIG.PLACE_ID then return end
 
 local env = (getgenv and getgenv()) or _G
-if env.ATLAS_MAX_V43 then return end
-env.ATLAS_MAX_V43 = true
+if env.ATLAS_MAX_V46 then return end
+env.ATLAS_MAX_V46 = true
 env.ATLAS_BOOT_READY = false
 
 -- Wipe any stale v4.1/v4.2 cache files that could poison rejoins
 if delfile and isfile then
-    for _, oldFile in ipairs({ "atlas_cache_v4.lua", "atlas_cache_v4_ts.txt" }) do
+    for _, oldFile in ipairs({ "atlas_cache_v4.lua", "atlas_cache_v4_ts.txt", "atlas_cache_v43.lua", "atlas_cache_v44.lua", "atlas_cache_v45.lua" }) do
         pcall(function()
             if isfile(oldFile) then delfile(oldFile) end
         end)
@@ -88,7 +105,7 @@ local failedJobIds       = {}
 local atlasLoaded        = false
 local fpsLockedTo15      = false
 local statusLabel        = nil
-local lastStatusText     = "A4.3: BOOT"
+local lastStatusText     = "A4.6: BOOT"
 local lastStatusColor    = Color3.fromRGB(24, 28, 34)
 
 -- Deterministic 49-bot stagger derived from UserId
@@ -124,8 +141,8 @@ local function buildStatusPill(pGui)
 
         local lbl = Instance.new("TextLabel")
         lbl.Name = "StatusPill"
-        lbl.Size = UDim2.new(0, 122, 0, 18)
-        lbl.Position = UDim2.new(1, -130, 0, 114) -- Cleanly below PROG HUD on Redfinger & EysClone
+        lbl.Size = UDim2.new(0, 134, 0, 18)
+        lbl.Position = UDim2.new(1, -142, 0, 114) -- Cleanly below PROG HUD on Redfinger & EysClone
         lbl.BackgroundColor3 = lastStatusColor
         lbl.BackgroundTransparency = 0.22
         lbl.TextColor3 = Color3.fromRGB(235, 240, 245)
@@ -236,15 +253,22 @@ LocalPlayer.Idled:Connect(function()
 end)
 
 -- Auto-Reconnect + TeleportInitFailed Fallback
-local function triggerReconnect(reason)
+local function triggerReconnect(reason, shortTag)
     if not CONFIG.AUTO_RECONNECT or isReconnecting then return end
     isReconnecting = true
     teleportMode = "reconnect"
-    setStatus("A4.3: REJOIN", Color3.fromRGB(130, 35, 35))
+    local tag = shortTag or "REJOIN"
+    setStatus("A4.6: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
 
     task.spawn(function()
         local lowerMsg = string.lower(tostring(reason or ""))
-        if string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
+        if string.find(lowerMsg, "session lock", 1, true)
+            or string.find(lowerMsg, "player file", 1, true)
+            or string.find(lowerMsg, "few minutes", 1, true) then
+            local lockWait = (CONFIG.SESSION_LOCK_DELAY or 100) + math.random(0, 15)
+            setStatus("A4.6: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
+            task.wait(lockWait)
+        elseif string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
             task.wait(20)
         end
 
@@ -284,7 +308,7 @@ TeleportService.TeleportInitFailed:Connect(function(player, teleportResult)
     else
         local ok, activeErr = pcall(function() return GuiService:GetErrorMessage() end)
         if ok and type(activeErr) == "string" and activeErr ~= "" then
-            triggerReconnect(activeErr)
+            triggerReconnect(activeErr, "RJ:ERR")
         end
     end
 end)
@@ -305,12 +329,12 @@ if CONFIG.AUTO_RECONNECT then
     pcall(function()
         GuiService.ErrorMessageChanged:Connect(function(msg)
             if type(msg) == "string" and msg ~= "" then
-                triggerReconnect(msg)
+                triggerReconnect(msg, "RJ:ERR")
             end
         end)
         local existingErr = GuiService:GetErrorMessage()
         if type(existingErr) == "string" and existingErr ~= "" then
-            triggerReconnect(existingErr)
+            triggerReconnect(existingErr, "RJ:ERR")
         end
     end)
 
@@ -325,7 +349,15 @@ if CONFIG.AUTO_RECONNECT then
         local function handleOverlayChild(child)
             if child.Name == "ErrorPrompt" then
                 task.wait(0.5)
-                triggerReconnect(extractPromptText(child))
+                if not child.Parent then return end
+                local isVis = true
+                pcall(function()
+                    if child:IsA("GuiObject") and not child.Visible then isVis = false end
+                end)
+                local txt = extractPromptText(child)
+                if isVis and txt ~= "" then
+                    triggerReconnect(txt, "RJ:ERR")
+                end
             end
         end
 
@@ -382,14 +414,14 @@ end)
 local function hopIfCrowded()
     if not CONFIG.AUTO_SMALL_SERVER or isReconnecting then return end
 
-    setStatus("A4.3: HOP WAIT")
+    setStatus("A4.6: HOP WAIT")
     task.wait(hopDelay)
 
     if isReconnecting or #Players:GetPlayers() <= CONFIG.MAX_PLAYERS then
         return
     end
 
-    setStatus("A4.3: HOPPING")
+    setStatus("A4.6: HOPPING")
     local url = "https://games.roblox.com/v1/games/"
         .. tostring(CONFIG.PLACE_ID)
         .. "/servers/Public?sortOrder=Asc&limit=100"
@@ -463,7 +495,7 @@ if isReconnecting then return end
 local gateDeadline = os.clock() + CONFIG.BOOT_TIMEOUT
 local playerGui, coreStats, rootPart = nil, nil, nil
 
-setStatus("A4.3: SYNC")
+setStatus("A4.6: SYNC")
 while os.clock() < gateDeadline do
     if isReconnecting then return end
 
@@ -485,7 +517,7 @@ while os.clock() < gateDeadline do
 end
 
 if not (playerGui and coreStats and rootPart) then
-    triggerReconnect("Boot timeout: stuck on loading screen")
+    triggerReconnect("Boot timeout: stuck on loading screen", "RJ:BOOT")
     return
 end
 
@@ -630,7 +662,7 @@ end
 -- Respect staggered delay to protect ScriptBlox from 49-bot simultaneous bursts
 local remaining = netDelay - (os.clock() - bootStart)
 if remaining > 0 then
-    setStatus("A4.3: WAIT " .. tostring(math.ceil(remaining)) .. "s")
+    setStatus("A4.6: WAIT " .. tostring(math.ceil(remaining)) .. "s")
     task.wait(remaining)
 end
 if isReconnecting then return end
@@ -649,8 +681,8 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             atlasLoaded = true
             break
         elseif preState == "shell_only" then
-            setStatus("A4.3: BLANK UI", Color3.fromRGB(160, 75, 20))
-            triggerReconnect("Atlas partial load: Home-only or blank right panel")
+            setStatus("A4.6: BLANK UI", Color3.fromRGB(160, 75, 20))
+            triggerReconnect("Atlas partial load: Home-only or blank right panel", "RJ:BLANK")
             return
         end
     end
@@ -659,7 +691,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
     local usedCacheThisTry = false
 
     -- Fresh-first fetch (cache used only as offline fallback when ScriptBlox fails)
-    setStatus("A4.3: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
+    setStatus("A4.6: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
     local okNet, source = httpGetWithTimeout(CONFIG.ATLAS_URL, 15)
     if okNet then
         chunk = validateLua(source)
@@ -674,7 +706,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             chunk = validateLua(fallbackSrc)
             if chunk then
                 usedCacheThisTry = true
-                setStatus("A4.3: CACHE " .. tostring(attempt))
+                setStatus("A4.6: CACHE " .. tostring(attempt))
             end
         end
     end
@@ -702,7 +734,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             elseif state == "shell_only" and not sawShell then
                 sawShell = true
                 shellSeenAt = os.clock()
-                setStatus("A4.3: TABS WAIT", Color3.fromRGB(135, 95, 20))
+                setStatus("A4.6: TABS WAIT", Color3.fromRGB(135, 95, 20))
             end
         end
 
@@ -710,8 +742,8 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             break
         elseif sawShell then
             if usedCacheThisTry then clearCache() end
-            setStatus("A4.3: BLANK UI", Color3.fromRGB(160, 75, 20))
-            triggerReconnect("Atlas stuck on Home-only or blank panel after " .. tostring(CONFIG.CATALOGUE_WAIT_SEC) .. "s")
+            setStatus("A4.6: BLANK UI", Color3.fromRGB(160, 75, 20))
+            triggerReconnect("Atlas stuck on Home-only or blank panel after " .. tostring(CONFIG.CATALOGUE_WAIT_SEC) .. "s", "RJ:BLANK")
             return
         elseif usedCacheThisTry then
             cacheTriedAndFailed = true
@@ -721,19 +753,19 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
 
     if attempt < CONFIG.MAX_LOAD_ATTEMPTS then
         local waitGap = backoffSchedule[attempt] or 20
-        setStatus("A4.3: RETRY " .. tostring(waitGap) .. "s")
+        setStatus("A4.6: RETRY " .. tostring(waitGap) .. "s")
         task.wait(waitGap)
     end
 end
 
 if not atlasLoaded then
-    triggerReconnect("Atlas failed to open after " .. tostring(CONFIG.MAX_LOAD_ATTEMPTS) .. " attempts")
+    triggerReconnect("Atlas failed to open after " .. tostring(CONFIG.MAX_LOAD_ATTEMPTS) .. " attempts", "RJ:LOAD")
     return
 end
 
 -- Release LOADER_PROG.lua handshake now that full Atlas catalogue is confirmed
 env.ATLAS_BOOT_READY = true
-setStatus("A4.3: SETTLE", Color3.fromRGB(28, 86, 118))
+setStatus("A4.6: SETTLE", Color3.fromRGB(28, 86, 118))
 
 -- Keep 60 FPS for SETTLE_BEFORE_15FPS seconds so Atlas Auto-Load Config & hive claim finish smoothly,
 -- THEN lock to 15 FPS with a 30s re-apply guard.
@@ -742,7 +774,7 @@ task.spawn(function()
     if isReconnecting then return end
     fpsLockedTo15 = true
     applyFPS(CONFIG.FPS_CAP)
-    setStatus("A4.3: OK 15fps", Color3.fromRGB(22, 92, 46))
+    setStatus("A4.6: OK 15fps", Color3.fromRGB(22, 92, 46))
 
     while not isReconnecting do
         task.wait(30)
@@ -1006,8 +1038,8 @@ task.spawn(function()
 
     if isReconnecting then return end
     if not farmConfirmed then
-        setStatus("A4.3: NO FARM!", Color3.fromRGB(160, 75, 20))
-        triggerReconnect("First-farm timeout: bot never moved or farmed within " .. tostring(CONFIG.FIRST_FARM_TIMEOUT) .. "s")
+        setStatus("A4.6: NO FARM!", Color3.fromRGB(160, 75, 20))
+        triggerReconnect("First-farm timeout: bot never moved or farmed within " .. tostring(CONFIG.FIRST_FARM_TIMEOUT) .. "s", "RJ:NOFARM")
         return
     end
 
@@ -1022,17 +1054,20 @@ task.spawn(function()
         hookTargetedFolders()
 
         if maxSessionSec > 0 and (os.clock() - sessionStart) >= maxSessionSec then
-            triggerReconnect("Scheduled memory-flush rejoin")
+            triggerReconnect("Scheduled memory-flush rejoin", "RJ:4H")
             return
         end
 
-        if CONFIG.MAX_RAM_MB > 0 then
-            local okMem, memMb = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
-            if okMem and type(memMb) == "number" then
+        local okMem, memMb = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+        if okMem and type(memMb) == "number" then
+            if fpsLockedTo15 and not isReconnecting then
+                setStatus("A4.6: 15f " .. tostring(math.floor(memMb)) .. "M", Color3.fromRGB(22, 92, 46))
+            end
+            if CONFIG.MAX_RAM_MB > 0 then
                 if memMb >= CONFIG.MAX_RAM_MB then
                     highRamStrikes = highRamStrikes + 1
                     if highRamStrikes >= 2 then
-                        triggerReconnect("RAM ceiling reached: " .. tostring(math.floor(memMb)) .. "MB")
+                        triggerReconnect("RAM ceiling reached: " .. tostring(math.floor(memMb)) .. "MB", "RJ:RAM")
                         return
                     end
                 else
@@ -1057,7 +1092,7 @@ task.spawn(function()
             lastPollen = curPollen
 
             if stuckSeconds >= CONFIG.STUCK_TIMEOUT then
-                triggerReconnect("Watchdog: Bot frozen for " .. tostring(stuckSeconds) .. "s")
+                triggerReconnect("Watchdog: Bot frozen for " .. tostring(stuckSeconds) .. "s", "RJ:STUCK")
                 return
             end
         end
