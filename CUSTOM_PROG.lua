@@ -1,21 +1,14 @@
 -- ==========================================
--- CUSTOM_PROG.lua v7 — FULL AUDIT & ALL-IN-ONE BUGFIX MASTER (49-BOT READY)
+-- CUSTOM_PROG.lua v8 — AUTO PROMO CODES + MAGNET STARTER + TIGHT HIVE PROXIMITY (49-BOT READY)
 -- Zero Movement | Safe RJ (Ungifted Basic Bees ONLY) | Zero Tickets | Phase-Gated Blender
--- ALL FIXES IN v7:
---   1. Fixed P.isCellGifted false-positive (hidden Gifted/StarOutline UI parts had Visible=false / Transparency=1,
---      which previously flagged EVERY bee as Gifted and blocked 100% of Basic Bee Auto-RJ!)
---   2. Fixed Hive Slot 26-50 non-sequential unlock bug (trusts visually unlocked empty cells above row 5 without
---      rejecting them via slotIdx <= serverMax; fixes hatching into newly bought slots 26-50!)
---   3. Fixed newbie Basic Egg cost spike (no longer multiplies beforeHoney*1.35 on timeout; bumps 1 table tier only on afford error)
---   4. Fixed newbie multi-egg pre-buy (stocks up to 3 Basic Eggs for 0-24B bots) + instant same-stop hatch/feed if already at Hive
---   5. Fixed Priority 0 Hive-Window Burst: now includes Step 0C (stocked Treat feeding) + fixed rjDone counter bug
---      + bypasses 4s ACTION_COOLDOWN during active Hive-Window stops (uses 0.8s burst spacing so 3-5s convert stops never miss!)
---   6. Fixed P.getHivePosition rejecting (0,0,0) SpawnPos + added Platform/Base fallback for accurate XZ Hive distance
---   7. Fixed P.getEquippedRankInSlot scanning Backpack + all EquippedAccessories string values (prevents false re-buys/downgrades)
---   8. Fixed P.buyGearRemote positive reply handling + Parachute/Glider honey-drop verify + Basic Egg "Basic Egg" alias
---   9. Fixed P.runBlender trying exact display names ("Blue Extract") FIRST + fallback timer when StartTime == 0
---      + Phase 3 Crimson Guard unlock when Stingers >= 80
---  10. Fixed P.feedRegularTreatsRemote 4-arg fallback + fast client/stats verification during Hive convert window
+-- FIXES IN v8:
+--   + Restored exact Starter Gear starting point: Magnet (5.5K) -> Backpack (5.5K) -> Vacuum -> Mega-Jug
+--     -> Pulsar -> Compressor -> Electro-Magnet -> Port-O-Hive -> Honey Dipper (removed Jar/Rake/Clippers/etc.)
+--   + Added Pure-Remote Auto Promo Code Redeemer (PromoCodeEvent:FireServer with 2.6s anti-debounce spacing,
+--     skips already-redeemed codes via stats.Codes/PromoCodes/RedeemedCodes, claims 5 Honey codes FIRST so
+--     0-bee newbies immediately get 22.5K Honey for Magnet + Backpack + Basic Eggs, retries once if 0 Honey!)
+--   + Tightened HIVE_PROXIMITY_STUDS (38 -> 22 studs, dy <= 16) so bots farming Sunflower/Dandelion Field
+--     never trigger false "nearHive" egg-hatch/RJ fails or 5-10m backoff!
 -- Set "prog": false and "progblender": false in Atlas JSON
 -- ==========================================
 
@@ -33,7 +26,9 @@ local CONFIG = {
   BACKOFF_MAX_SEC         = 600,   -- 10 min maximum backoff
   BOOT_STAGGER_MIN        = 3,     -- 3-7s random startup stagger for 49-bot fleet
   BOOT_STAGGER_MAX        = 7,
-  BUY_STARTER_GEAR        = true,  -- Pure-Honey 0-25B starter gear (0 mats, 0 blacklisted items, no Bubble Wand)
+  AUTO_REDEEM_CODES       = true,  -- Auto-claim evergreen BSS promo codes via PromoCodeEvent (2.6s spacing, skips redeemed)
+  PROMO_CODE_DELAY        = 2.6,   -- Server-safe delay between PromoCodeEvent calls (avoids BSS debounce drop)
+  BUY_STARTER_GEAR        = true,  -- Pure-Honey starter gear starting at Magnet (0 mats, 0 blacklisted items, no Bubble Wand)
   BUY_SPRINKLERS          = true,  -- Side-track Basic -> Silver -> Golden -> Diamond Sprinklers
   AUTO_HIVE_SLOTS         = true,  -- Pure-remote Hive Slots (1-50) & Basic Egg fill
   AUTO_RJ_BASIC_BEES      = true,  -- Safe Auto-RJ ONLY on confirmed ungifted Basic Bees (uses owned RJ; never rolls other bees!)
@@ -41,7 +36,7 @@ local CONFIG = {
   TREAT_BATCH_MIN         = 1000,  -- Micro-batch Treat buy min
   TREAT_BATCH_MAX         = 5000,  -- Micro-batch Treat buy max
   AUTO_BLENDER            = true,  -- Phase-gated Blender with Beesmas reserve floors
-  HIVE_PROXIMITY_STUDS    = 38,    -- Horizontal XZ distance from Hive for egg hatch / Basic RJ / treat feed
+  HIVE_PROXIMITY_STUDS    = 22,    -- Tight XZ distance at Hive pad (prevents Sunflower/Dandelion field false "nearHive"!)
   HIVE_WINDOW_POLL        = 0.75,  -- Local-only 0.75s proximity poll (0 remotes) when Hive work is queued
   HIVE_BURST_MAX          = 3,     -- Max rapid Egg/RJ actions per single Hive convert stop
   SHOW_STATUS_HUD         = true,
@@ -103,6 +98,10 @@ local P = {
     rjSkipCells         = {},
     pendingHiveWork     = false,
     lastHiveRef         = nil,
+    triedCodes          = {},
+    honeyCodesDone      = false,
+    allCodesDone        = false,
+    lastPromoAt         = 0,
     hudLabel            = nil,
   },
 }
@@ -178,29 +177,51 @@ P.TIERS = {
 }
 
 -- ==========================================
--- PURE-HONEY STARTER GEAR (EXACT NOOB & PRO SHOP PRICES/GATES; 0 MATS, NO BUBBLE WAND)
+-- PURE-HONEY STARTER GEAR (STARTS AT MAGNET; 0 MATS, 0 BLACKLIST, NO BUBBLE WAND)
 -- ==========================================
 P.STARTER_GEAR = {
-  -- Noob Shop (0 Bees)
-  { name = "Jar",            cat = "Container", slot = "Container", cost = 650,     minBees = 0  },
-  { name = "Rake",           cat = "Collector", slot = "Collector", cost = 800,     minBees = 0  },
-  { name = "Clippers",       cat = "Collector", slot = "Collector", cost = 2200,    minBees = 0  },
-  { name = "Basic Boots",    cat = "Accessory", slot = "Boots",     cost = 4400,    minBees = 0  },
   { name = "Magnet",         cat = "Collector", slot = "Collector", cost = 5500,    minBees = 0  },
   { name = "Backpack",       cat = "Container", slot = "Container", cost = 5500,    minBees = 0  },
-  { name = "Vacuum",         cat = "Collector", slot = "Collector", cost = 14000,   minBees = 0  },
-  { name = "Belt Pocket",    cat = "Accessory", slot = "Belt",      cost = 14000,   minBees = 0  },
-  { name = "Canister",       cat = "Container", slot = "Container", cost = 22000,   minBees = 0  },
-  { name = "Helmet",         cat = "Accessory", slot = "Hat",       cost = 30000,   minBees = 0  },
-  -- Pro Shop (10 Bees)
+  { name = "Vacuum",         cat = "Collector", slot = "Collector", cost = 14000,   minBees = 5  },
   { name = "Mega-Jug",       cat = "Container", slot = "Container", cost = 50000,   minBees = 10 },
   { name = "Pulsar",         cat = "Collector", slot = "Collector", cost = 125000,  minBees = 10 },
   { name = "Compressor",     cat = "Container", slot = "Container", cost = 160000,  minBees = 10 },
-  { name = "Electro-Magnet", cat = "Collector", slot = "Collector", cost = 300000,  minBees = 10 },
-  { name = "Parachute",      cat = "Accessory", slot = "Parachute", cost = 300000,  minBees = 10 },
-  { name = "Belt Bag",       cat = "Accessory", slot = "Belt",      cost = 440000,  minBees = 10 },
-  { name = "Port-O-Hive",    cat = "Container", slot = "Container", cost = 1250000, minBees = 10 },
-  { name = "Honey Dipper",   cat = "Collector", slot = "Collector", cost = 1500000, minBees = 10 },
+  { name = "Electro-Magnet", cat = "Collector", slot = "Collector", cost = 300000,  minBees = 15 },
+  { name = "Port-O-Hive",    cat = "Container", slot = "Container", cost = 1250000, minBees = 15 },
+  { name = "Honey Dipper",   cat = "Collector", slot = "Collector", cost = 1500000, minBees = 15 },
+}
+
+-- Evergreen BSS Promo Codes (Honey-granting starter codes FIRST for instant Magnet + Backpack!)
+P.PROMO_HONEY_CODES = {
+  "Buzz",        -- 5,000 Honey
+  "Nectar",      -- 5,000 Honey
+  "Wax",         -- 5,000 Honey + 5 Tickets
+  "Wink",        -- 5,000 Honey + 5 Tickets + Dandelion Boost
+  "Sure",        -- 2,500 Honey + Conversion Boost
+}
+
+P.PROMO_EXTRA_CODES = {
+  "38217",             -- 5 Tickets
+  "Bopmaster",         -- 5 Tickets
+  "Cog",               -- 5 Tickets
+  "Connoisseur",       -- 5 Tickets
+  "Crawlers",          -- 5 Tickets
+  "Roof",              -- 5 Tickets
+  "SecretProfileCode", -- Ant Pass + Shocked Bee Jelly + Oil + Glue + Enzymes
+  "BeesBuzz123",       -- Cloud Vial + 5 Gumdrops + 3 Jelly Beans
+  "GumdropsForScience",-- 15 Gumdrops
+  "Marshmallow",       -- 1h Conversion Boost + Marshmallow Bee
+  "Teespring",         -- Bamboo Boost + Winds + Marshmallow Bee
+  "ClubBean",          -- Magic Bean + Pineapple Boost (BSS Club members)
+  "ClubConverters",    -- 10 Micro-Converters (BSS Club members)
+  "15MMembers",
+  "ThreeBeeVees",
+  "PlushFriday",
+  "6irthday",
+  "777",
+  "Octobersmas",
+  "LatePresents",
+  "WeekExtension",
 }
 
 -- ==========================================
@@ -656,8 +677,16 @@ function P.getEquippedRankInSlot(stats, slot)
       local bucket = stats[bKey]
       if type(bucket) == "table" then
         for k, v in pairs(bucket) do
-          if v == true or (type(v) == "number" and v > 0) then chk(k)
-          elseif type(v) == "string" then chk(v) end
+          if v == true or (type(v) == "number" and v > 0) then
+            chk(k)
+          elseif type(v) == "string" then
+            chk(v)
+          elseif type(v) == "table" then
+            for sk, sv in pairs(v) do
+              if sv == true or (type(sv) == "number" and sv > 0) then chk(sk)
+              elseif type(sv) == "string" then chk(sv) end
+            end
+          end
         end
       end
     end
@@ -1064,7 +1093,7 @@ function P.getDistToHive(hive)
   local dx = hrp.Position.X - hPos.X
   local dz = hrp.Position.Z - hPos.Z
   local dy = math.abs(hrp.Position.Y - hPos.Y)
-  if dy > 32 then return math.huge end
+  if dy > 16 then return math.huge end
   return math.sqrt(dx * dx + dz * dz)
 end
 
@@ -1249,8 +1278,9 @@ function P.getBasicEggsPurchased(stats, filledBees)
       if es and es >= 0 then return math.floor(es) end
     end
   end
-  -- Safe lower-bound fallback (newbies start with 1 free egg; dynamicEggCost auto-bumps if server wants more)
-  return math.max(0, math.floor(tonumber(filledBees) or 0) - 1)
+  -- Exact lower-bound fallback: (filledBees + unhatched Basic Eggs in bag - 1 free starter egg)
+  local inBag = (type(stats) == "table" and P.getItemCount(stats.Eggs, "Basic")) or 0
+  return math.max(0, math.floor(tonumber(filledBees) or 0) + inBag - 1)
 end
 
 function P.getBasicEggCost(stats, filledBees)
@@ -1665,7 +1695,8 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
     end
   end
 
-  return nil, firstHoneyLock, diamondEggStall, firstPendingLabel or ("P5 " .. tostring(filledBees) .. "B")
+  local fallbackLbl = (filledBees < 25) and ("Grow Hive (" .. tostring(filledBees) .. "/25B)") or ("P5 " .. tostring(filledBees) .. "B")
+  return nil, firstHoneyLock, diamondEggStall, firstPendingLabel or fallbackLbl
 end
 
 -- ==========================================
@@ -2023,6 +2054,107 @@ function P.runBlender(blenderEvent, statsEvent, stats)
 end
 
 -- ==========================================
+-- [5] PURE-REMOTE AUTO PROMO CODE REDEEMER (SERVER-SAFE 2.6s SPACING)
+-- ==========================================
+function P.findPromoEvent(events)
+  if not events then return nil end
+  local ev = events:FindFirstChild("PromoCodeEvent")
+  if ev then return ev end
+  for _, ch in ipairs(events:GetChildren()) do
+    local n = string.lower(ch.Name)
+    if (ch:IsA("RemoteEvent") or ch:IsA("RemoteFunction"))
+      and (string.find(n, "promocode", 1, true) or string.find(n, "redeemcode", 1, true)) then
+      return ch
+    end
+  end
+  return nil
+end
+
+function P.isCodeRedeemed(stats, code)
+  local target = P.normStr(code)
+  if P.state.triedCodes[target] then return true end
+  if type(stats) ~= "table" then return false end
+  for _, bKey in ipairs({ "Codes", "PromoCodes", "RedeemedCodes", "UsedCodes", "ClaimedCodes" }) do
+    local tbl = stats[bKey]
+    if type(tbl) == "table" then
+      for k, v in pairs(tbl) do
+        if (v == true or (type(v) == "number" and v > 0)) and P.normStr(k) == target then
+          P.state.triedCodes[target] = true
+          return true
+        elseif type(v) == "string" and P.normStr(v) == target then
+          P.state.triedCodes[target] = true
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- Runs ONCE at startup (after Hive claimed) for the 5 Honey codes so 0-bee newbies immediately get 22.5K Honey -> Magnet + Backpack!
+-- Bots that already redeemed them send 0 remote calls.
+function P.redeemStarterHoneyCodes(promoEvent, statsEvent, stats)
+  if not (CONFIG.AUTO_REDEEM_CODES and promoEvent) or P.state.honeyCodesDone then return end
+  local pending = {}
+  for _, code in ipairs(P.PROMO_HONEY_CODES) do
+    if not P.isCodeRedeemed(stats, code) then
+      table.insert(pending, code)
+    end
+  end
+  if #pending == 0 then
+    P.state.honeyCodesDone = true
+    return
+  end
+
+  local startHoney = P.getHoney(stats)
+  for idx, code in ipairs(pending) do
+    if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN then return end
+    P.setHUD("Claiming code " .. code .. " (" .. tostring(idx) .. "/" .. tostring(#pending) .. ")", true)
+    pcall(P.callRemote, promoEvent, code)
+    P.state.triedCodes[P.normStr(code)] = true
+    P.state.lastPromoAt = os.clock()
+    task.wait(CONFIG.PROMO_CODE_DELAY)
+  end
+
+  -- Verify if starter Honey increased by >= 2K; if not (e.g. server init debounce even after tiny pollen convert), retry pending once!
+  local afterHoney = P.getHoney(nil)
+  if (afterHoney - startHoney) < 2000 and startHoney < 50000 then
+    task.wait(3.0)
+    local okR, freshStats = pcall(function() return statsEvent:InvokeServer() end)
+    local retryStats = (okR and type(freshStats) == "table") and freshStats or stats
+    for _, code in ipairs(pending) do
+      if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN then return end
+      P.state.triedCodes[P.normStr(code)] = nil
+      if not P.isCodeRedeemed(retryStats, code) then
+        P.setHUD("Retry code " .. code, true)
+        pcall(P.callRemote, promoEvent, code)
+        P.state.triedCodes[P.normStr(code)] = true
+        P.state.lastPromoAt = os.clock()
+        task.wait(CONFIG.PROMO_CODE_DELAY)
+      end
+    end
+  end
+  P.state.honeyCodesDone = true
+end
+
+-- Redeems remaining evergreen promo codes gently (1 code per cycle when idle, 0 calls if already redeemed!)
+function P.redeemNextExtraCode(promoEvent, stats)
+  if not (CONFIG.AUTO_REDEEM_CODES and promoEvent) or P.state.allCodesDone then return false end
+  if (os.clock() - P.state.lastPromoAt) < CONFIG.PROMO_CODE_DELAY then return false end
+  for _, code in ipairs(P.PROMO_EXTRA_CODES) do
+    if not P.isCodeRedeemed(stats, code) then
+      P.setHUD("Claiming code " .. code, true)
+      pcall(P.callRemote, promoEvent, code)
+      P.state.triedCodes[P.normStr(code)] = true
+      P.state.lastPromoAt = os.clock()
+      return true
+    end
+  end
+  P.state.allCodesDone = true
+  return false
+end
+
+-- ==========================================
 -- MAIN 15-SECOND PURE-REMOTE PROGRESSION LOOP
 -- ==========================================
 P.initHUD()
@@ -2033,6 +2165,7 @@ task.spawn(function()
   local statsEvent   = events and events:WaitForChild("RetrievePlayerStats", 30)
   local hatchEvent   = events and (events:FindFirstChild("ConstructHiveCellFromEgg") or events:WaitForChild("ConstructHiveCellFromEgg", 10))
   local blenderEvent = events and events:FindFirstChild("BlenderCommand")
+  local promoEvent   = P.findPromoEvent(events) or (events and events:WaitForChild("PromoCodeEvent", 5))
 
   if not (itemEvent and statsEvent) then
     P.setHUD("Error: BSS Events missing", true)
@@ -2040,12 +2173,24 @@ task.spawn(function()
   end
 
   -- Passive wait until player owns a claimed hive (ZERO movement)
+  local bootStats = nil
   while env.BSS_CUSTOM_PROG_GEN == MY_GEN do
     local ok0, st0 = pcall(function() return statsEvent:InvokeServer() end)
     local hInfo0 = P.analyzeHive(ok0 and st0 or nil)
-    if hInfo0 then break end
+    if hInfo0 then
+      bootStats = (ok0 and type(st0) == "table") and st0 or nil
+      break
+    end
     P.setHUD("Waiting for Hive...", true)
     task.wait(5)
+  end
+
+  -- One-time startup pass on newbie accounts (<15B): redeem 5 Honey promo codes FIRST (gives 22.5K Honey -> instant Magnet + Backpack!)
+  if CONFIG.AUTO_REDEEM_CODES and promoEvent and bootStats then
+    local bootHive = P.analyzeHive(bootStats)
+    if (not bootHive) or bootHive.filledBees < 15 then
+      pcall(P.redeemStarterHoneyCodes, promoEvent, statsEvent, bootStats)
+    end
   end
 
   while env.BSS_CUSTOM_PROG_GEN == MY_GEN do
@@ -2250,6 +2395,18 @@ task.spawn(function()
       -- ACTION PRIORITY 6: Phase-Gated Auto-Blender (every 30-60s, auto-claim -> 2s sync -> queue micro-batch)
       if P.runBlender(blenderEvent, statsEvent, stats) then
         return
+      end
+
+      -- ACTION PRIORITY 7: Claim remaining evergreen Promo Codes gently (1 per idle cycle; skips already-redeemed!)
+      if CONFIG.AUTO_REDEEM_CODES and (not P.state.allCodesDone) then
+        if not promoEvent then promoEvent = P.findPromoEvent(events) end
+        if promoEvent then
+          if not P.state.honeyCodesDone then
+            P.redeemStarterHoneyCodes(promoEvent, statsEvent, stats)
+          else
+            P.redeemNextExtraCode(promoEvent, stats)
+          end
+        end
       end
     end)
 
