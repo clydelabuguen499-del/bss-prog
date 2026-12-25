@@ -1,17 +1,15 @@
 -- ==========================================
--- ATLAS MAX-STABILITY v5.3 (FULL-AUDIT ZERO-BUG EDITION)
--- COMPLETE AUDIT FIXES IN v5.3:
---   + Early-Kick Guard: keeps script alive if kicked at loading screen (PlaceId == 0) so Session Locked auto-rejoins
---   + Zero Residual Hop Errors: clears GuiService error + ignores TeleportError codes (769-775) so failed hops never false-rejoin
---   + Non-Overlapping Server Hop: fast-boots small servers (<= 3 players) in 2s; crowded servers wait safely & never double-teleport
---   + Complete Auto "Use Red Cannon" Engine:
---     * Layer 1 JSON patcher clones table-shaped toggle configs ({ Value = true }) as well as raw booleans
---     * Layer 2 getgc(true) updates ALL matching flag/toggle tables (doesn't stop at defaults table)
---     * Layer 3 Live UI clicker safely pcalls c.Function, tries c:Fire() -> c.Function() -> firesignal() -> InputBegan/Ended (Mouse + Touch)
---     * High-DPI safe row finder (120px cap + vertical UIListLayout stop) + bright-color checkmark check + all-ScreenGui fallback
---   + Pill shows permanent live Red Cannon badge: "A5.3: 15f 980M RC+" (ON) or "RC?" (pending)
---   + Re-applies HIDE_CHAT_GUI after CoreGui init (hides Chat badge on Redfinger)
---   + Fixed MeshPart read-only TextureID error so LocalTransparencyModifier = 1 actually runs on MeshParts
+-- ATLAS MAX-STABILITY v5.5 (ANTI-STUCK JUMP SHORTCUT RESCUE + ALWAYS-ON RC WATCHER)
+-- NEW IN v5.5:
+--   + Smart Anti-Stuck Rescue (Zero-Tween, Zero-Rejoin — fixes bots wedged on Jump Shortcut ledges):
+--     * Tracks horizontal XZ radius (< 7 studs) + unchanged Pollen/Honey + active walk/jump intent
+--     * Tier 1 (45s stuck): Safe physics nudge (brief 45 FPS boost + normal jump & side/back step)
+--     * Tier 2 (105s stuck): Safe Character Reset (Humanoid.Health = 0) -> respawns cleanly at hive
+--     * Never triggers while converting at hive, farming, or sitting idle with Auto Farm OFF
+--   + AUTO_DISABLE_JUMP_SHORTCUTS = false: keeps "Use Jump Shortcuts" ON (untouched in JSON & UI)
+--     while Smart Anti-Stuck Rescue handles any ledge snags and "Use Red Cannon" stays ON
+--   + Keeps all v5.4 audited fixes (Always-Check Red Cannon Watcher every 45s, accurate checkmark reader,
+--     Early-Kick Guard, Zero Residual Hop Errors, Safe 1-Hop Small Server, CoreGui Chat hide)
 -- ==========================================
 local CONFIG = {
     PLACE_ID            = 1537690962,
@@ -26,7 +24,12 @@ local CONFIG = {
     SETTLE_BEFORE_15FPS = 12,    -- Seconds at 60 FPS after Atlas opens so config/hive claim finish
     HIDE_CHAT_GUI       = true,  -- Hides Chat/Emotes/PlayerList/Backpack (re-applied after CoreGui init)
     SHIFT_HONEY_BAR     = true,  -- Shifts Honey/Pollen bar right
-    AUTO_RED_CANNON     = true,  -- Auto-enables 'Use Red Cannon' in Atlas after every rejoin
+    AUTO_RED_CANNON           = true,  -- Auto-enables 'Use Red Cannon' at boot & keeps it ON
+    AUTO_DISABLE_JUMP_SHORTCUTS = false, -- OFF: keeps 'Use Jump Shortcuts' ON (Anti-Stuck Rescue handles snags)
+    RED_CANNON_CHECK_SEC      = 45,    -- Re-verifies Movement toggles every 45s all session (0 = boot only)
+    ANTI_STUCK_ENABLED        = true,  -- Safe physics nudge (45s) + Character Reset to hive (105s), zero tween/rejoin
+    ANTI_STUCK_NUDGE_SEC      = 45,    -- Seconds wedged on ledge before 45fps jump/step nudge
+    ANTI_STUCK_RESET_SEC      = 105,   -- Seconds wedged on ledge before clean respawn at hive (Humanoid.Health = 0)
     HONEY_OFFSET_X      = 75,
 
     -- GPU & Memory Reducers (3D stays ON, normal visible map)
@@ -38,7 +41,7 @@ local CONFIG = {
 
     -- Official Safe 1.0 Loader & Gentle Watchdogs (No False Rejoins)
     ATLAS_URL           = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
-    CACHE_FILE          = "atlas_cache_v53.lua",
+    CACHE_FILE          = "atlas_cache_v55.lua",
     CANNON_DEBUG_FILE   = "atlas_cannon_debug.txt",
     LAST_REJOIN_FILE    = "atlas_last_rejoin.txt",
     HOP_TS_FILE         = "atlas_last_hop_ts.txt",
@@ -63,8 +66,8 @@ end
 if game.PlaceId ~= 0 and game.PlaceId ~= CONFIG.PLACE_ID then return end
 
 local env = (getgenv and getgenv()) or _G
-if env.ATLAS_MAX_V53 then return end
-env.ATLAS_MAX_V53 = true
+if env.ATLAS_MAX_V55 then return end
+env.ATLAS_MAX_V55 = true
 env.ATLAS_BOOT_READY = false
 
 -- Wipe stale cache files from older versions
@@ -75,7 +78,7 @@ if delfile and isfile then
         "atlas_cache_v45.lua", "atlas_cache_v46.lua",
         "atlas_cache_v47.lua", "atlas_cache_v48.lua",
         "atlas_cache_v49.lua", "atlas_cache_v50.lua",
-        "atlas_cache_v51.lua", "atlas_cache_v52.lua",
+        "atlas_cache_v51.lua", "atlas_cache_v52.lua", "atlas_cache_v53.lua", "atlas_cache_v54.lua",
     }) do
         pcall(function()
             if isfile(oldFile) then delfile(oldFile) end
@@ -139,7 +142,7 @@ local fpsLockedTo15      = false
 local redCannonConfirmed = false
 local lastMemMb          = nil
 local statusLabel        = nil
-local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.3: P=" .. prevRejoinTag) or "A5.3: BOOT"
+local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.5: P=" .. prevRejoinTag) or "A5.5: BOOT"
 local lastStatusColor    = (prevRejoinTag ~= "NONE") and Color3.fromRGB(115, 72, 24) or Color3.fromRGB(24, 28, 34)
 
 -- Deterministic 49-bot stagger derived from UserId
@@ -168,9 +171,9 @@ local function refreshSteadyPill()
         rcTag = redCannonConfirmed and " RC+" or " RC?"
     end
     if lastMemMb then
-        setStatus("A5.3: 15f " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.5: 15f " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
     else
-        setStatus("A5.3: OK 15fps" .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.5: OK 15fps" .. rcTag, Color3.fromRGB(22, 92, 46))
     end
 end
 
@@ -312,7 +315,7 @@ local function triggerReconnect(reason, shortTag)
     teleportMode = "reconnect"
     local tag = shortTag or "REJOIN"
     logRejoinReason(tag, reason)
-    setStatus("A5.3: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
+    setStatus("A5.5: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
 
     task.spawn(function()
         local lowerMsg = string.lower(tostring(reason or ""))
@@ -320,7 +323,7 @@ local function triggerReconnect(reason, shortTag)
             or string.find(lowerMsg, "player file", 1, true)
             or string.find(lowerMsg, "few minutes", 1, true) then
             local lockWait = (CONFIG.SESSION_LOCK_DELAY or 105) + math.random(0, 15)
-            setStatus("A5.3: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
+            setStatus("A5.5: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
             task.wait(lockWait)
         elseif string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
             task.wait(25)
@@ -555,7 +558,7 @@ local function hopIfCrowded()
 
     -- Server is crowded -> wait full hopDelay + CoreStats load so BSS save file won't Session-Lock
     if prevRejoinTag == "NONE" then
-        setStatus("A5.3: HOP WAIT")
+        setStatus("A5.5: HOP WAIT")
     end
     local extraWait = math.max(8, hopDelay - 2)
     task.wait(extraWait)
@@ -570,7 +573,7 @@ local function hopIfCrowded()
         return
     end
 
-    setStatus("A5.3: HOPPING")
+    setStatus("A5.5: HOPPING")
     local url = "https://games.roblox.com/v1/games/"
         .. tostring(CONFIG.PLACE_ID)
         .. "/servers/Public?sortOrder=Asc&limit=100"
@@ -656,7 +659,7 @@ local gateDeadline = os.clock() + CONFIG.BOOT_TIMEOUT
 local playerGui, coreStats, rootPart = nil, nil, nil
 
 if prevRejoinTag == "NONE" then
-    setStatus("A5.3: SYNC")
+    setStatus("A5.5: SYNC")
 end
 while os.clock() < gateDeadline do
     if isReconnecting then return end
@@ -887,6 +890,19 @@ local function patchRedCannonInTable(tbl, visited)
             elseif isJumpShortcutKey(k) then
                 jumpKeySample = k
                 jumpValSample = v
+                if CONFIG.AUTO_DISABLE_JUMP_SHORTCUTS then
+                    if v == true then
+                        tbl[k] = false
+                        changed = true
+                    elseif type(v) == "table" then
+                        for _, field in ipairs(TOGGLE_VAL_FIELDS) do
+                            if v[field] == true then
+                                v[field] = false
+                                changed = true
+                            end
+                        end
+                    end
+                end
             end
         end
         if type(v) == "table" then
@@ -913,7 +929,7 @@ local function patchRedCannonInTable(tbl, visited)
 end
 
 local function patchAtlasWorkspaceConfigs()
-    if not CONFIG.AUTO_RED_CANNON then return end
+    if not (CONFIG.AUTO_RED_CANNON or CONFIG.AUTO_DISABLE_JUMP_SHORTCUTS) then return end
     if not (listfiles and readfile and writefile) then return end
 
     local scannedDirs = {}
@@ -1143,17 +1159,17 @@ local function tryEnableRedCannonInEnvAndGC(allowGC)
     return hits > 0, hits
 end
 
--- Layer 3: Live Atlas UI auto-checker (scans Atlas GUI first, then all non-Roblox ScreenGuis)
-local function findRedCannonLabelLive()
-    local function scanGui(g)
-        local okDesc, desc = pcall(function() return g:GetDescendants() end)
+-- Layer 3: Live Atlas UI auto-checker (handles Use Red Cannon ON + Use Jump Shortcuts OFF)
+local function findToggleLabelLive(searchPhrase)
+    local function scanRoot(root)
+        local okDesc, desc = pcall(function() return root:GetDescendants() end)
         if not okDesc or type(desc) ~= "table" then return nil end
         for _, obj in ipairs(desc) do
             if obj:IsA("TextLabel") or obj:IsA("TextButton") then
                 local okT, txt = pcall(function() return obj.Text end)
-                if okT and type(txt) == "string" and #txt > 0 and #txt <= 34 then
-                    if string.find(string.lower(txt), "red cannon", 1, true) then
-                        return obj, g
+                if okT and type(txt) == "string" and #txt > 0 and #txt <= 40 then
+                    if string.find(string.lower(txt), searchPhrase, 1, true) then
+                        return obj, root
                     end
                 end
             end
@@ -1162,23 +1178,25 @@ local function findRedCannonLabelLive()
     end
 
     if atlasGuiRef and atlasGuiRef.Parent then
-        local lbl, g = scanGui(atlasGuiRef)
+        local lbl, g = scanRoot(atlasGuiRef)
         if lbl then return lbl, g end
     end
 
     for _, container in ipairs(getGuiContainers()) do
-        local guis = {}
-        collectScreenGuis(container, guis)
-        for _, g in ipairs(guis) do
-            local n = string.lower(g.Name)
-            if g.Name ~= "AtlasV4Status"
-                and not string.find(n, "roblox", 1, true)
-                and not string.find(n, "topbar", 1, true)
-                and not string.find(n, "freecam", 1, true) then
-                local lbl, foundGui = scanGui(g)
-                if lbl then
-                    atlasGuiRef = foundGui
-                    return lbl, foundGui
+        local okCh, children = pcall(function() return container:GetChildren() end)
+        if okCh and type(children) == "table" then
+            for _, child in ipairs(children) do
+                local n = string.lower(child.Name)
+                if child.Name ~= "AtlasV4Status"
+                    and n ~= "chat"
+                    and n ~= "bubblechat"
+                    and n ~= "freecam"
+                    and n ~= "robloxpromptgui" then
+                    local lbl, foundRoot = scanRoot(child)
+                    if lbl then
+                        atlasGuiRef = foundRoot
+                        return lbl, foundRoot
+                    end
                 end
             end
         end
@@ -1199,8 +1217,7 @@ local function hasNonZeroGuiSize(guiObj)
     return true
 end
 
-local function isSectionListContainer(container, targetLabel)
-    -- Stop climbing if container holds a vertical list/grid layout (section body) or another visible control
+local function isSectionListContainer(container, targetLabel, targetPhrase)
     local okCh, children = pcall(function() return container:GetChildren() end)
     if okCh and type(children) == "table" then
         for _, ch in ipairs(children) do
@@ -1220,10 +1237,15 @@ local function isSectionListContainer(container, targetLabel)
     for _, d in ipairs(desc) do
         if d ~= targetLabel and (d:IsA("TextLabel") or d:IsA("TextButton")) then
             local okV, vis = pcall(function() return d.Visible end)
+            local okTr, tr = pcall(function() return d.TextTransparency end)
             local okT, t = pcall(function() return d.Text end)
-            if okV and vis and okT and type(t) == "string" and #t >= 4 then
-                local low = string.lower(t)
-                if not string.find(low, "red cannon", 1, true) then
+            if okV and vis and (not okTr or tr < 0.85) and okT and type(t) == "string" then
+                local trim = t:match("^%s*(.-)%s*$") or ""
+                local low = string.lower(trim)
+                if #trim >= 4
+                    and low ~= "button"
+                    and low ~= "label"
+                    and not string.find(low, targetPhrase, 1, true) then
                     return true
                 end
             end
@@ -1232,18 +1254,64 @@ local function isSectionListContainer(container, targetLabel)
     return false
 end
 
-local function findToggleRow(targetLabel)
+local function findToggleRowAndSiblings(targetLabel, targetPhrase)
     local row = targetLabel
     local cur = targetLabel.Parent
     for _ = 1, 3 do
         if not cur or not cur:IsA("GuiObject") then break end
-        if isSectionListContainer(cur, targetLabel) then break end
+        if isSectionListContainer(cur, targetLabel, targetPhrase) then break end
         local okAbs, absSz = pcall(function() return cur.AbsoluteSize end)
         if okAbs and absSz and absSz.Y > 120 then break end
         row = cur
         cur = cur.Parent
     end
-    return row
+
+    local objects = { row }
+    local seen = { [row] = true }
+    local okDesc, desc = pcall(function() return row:GetDescendants() end)
+    if okDesc and type(desc) == "table" then
+        for _, d in ipairs(desc) do
+            if not seen[d] then
+                seen[d] = true
+                table.insert(objects, d)
+            end
+        end
+    end
+
+    if #objects <= 1 and targetLabel.Parent and targetLabel.Parent:IsA("GuiObject") then
+        local okLP, lPos = pcall(function() return targetLabel.AbsolutePosition end)
+        local okLS, lSz = pcall(function() return targetLabel.AbsoluteSize end)
+        if okLP and okLS and lPos and lSz and lSz.Y > 0 then
+            local lCenterY = lPos.Y + (lSz.Y * 0.5)
+            local okSibs, sibs = pcall(function() return targetLabel.Parent:GetChildren() end)
+            if okSibs and type(sibs) == "table" then
+                for _, sib in ipairs(sibs) do
+                    if sib ~= targetLabel and sib:IsA("GuiObject") and not seen[sib] then
+                        local okSP, sPos = pcall(function() return sib.AbsolutePosition end)
+                        local okSS, sSz = pcall(function() return sib.AbsoluteSize end)
+                        if okSP and okSS and sPos and sSz and sSz.Y > 0 and sSz.Y <= 95 then
+                            local sCenterY = sPos.Y + (sSz.Y * 0.5)
+                            if math.abs(sCenterY - lCenterY) <= 22 then
+                                seen[sib] = true
+                                table.insert(objects, sib)
+                                local okSD, sDesc = pcall(function() return sib:GetDescendants() end)
+                                if okSD and type(sDesc) == "table" then
+                                    for _, sd in ipairs(sDesc) do
+                                        if not seen[sd] then
+                                            seen[sd] = true
+                                            table.insert(objects, sd)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return row, objects
 end
 
 local CHECK_SYMBOLS = {
@@ -1251,36 +1319,35 @@ local CHECK_SYMBOLS = {
     ["x"] = true, ["X"] = true, ["v"] = true, ["V"] = true,
 }
 
-local function isToggleRowChecked(row, labelObj)
-    -- 1. Explicit boolean attributes or BoolValue
-    for _, attr in ipairs({ "Checked", "Value", "State", "Enabled", "Toggled" }) do
-        local okA, av = pcall(function() return row:GetAttribute(attr) end)
-        if okA and type(av) == "boolean" then return av end
-    end
-    local okDesc, desc = pcall(function() return row:GetDescendants() end)
-    if not okDesc or type(desc) ~= "table" then return false end
-
-    for _, d in ipairs(desc) do
-        if d:IsA("BoolValue") then return d.Value end
+local function isToggleRowChecked(row, objects, labelObj)
+    for _, obj in ipairs(objects) do
+        if obj:IsA("BoolValue") then
+            return obj.Value
+        end
+        for _, attr in ipairs({ "Checked", "Value", "State", "Enabled", "Toggled" }) do
+            local okA, av = pcall(function() return obj:GetAttribute(attr) end)
+            if okA and type(av) == "boolean" then return av end
+        end
     end
 
-    -- 2. Explicit checkmark symbol in TextLabel / TextButton (strict match + non-zero size)
-    for _, d in ipairs(desc) do
+    for _, d in ipairs(objects) do
         if d ~= labelObj and (d:IsA("TextLabel") or d:IsA("TextButton")) then
             local okV, vis = pcall(function() return d.Visible end)
             local okTr, tr = pcall(function() return d.TextTransparency end)
             local okTxt, txt = pcall(function() return d.Text end)
-            if okV and vis and (not okTr or tr < 0.5) and hasNonZeroGuiSize(d) and okTxt and type(txt) == "string" then
+            if okV and vis and (not okTr or tr < 0.6) and hasNonZeroGuiSize(d) and okTxt and type(txt) == "string" then
                 local trimmed = txt:match("^%s*(.-)%s*$") or ""
                 if CHECK_SYMBOLS[trimmed] or string.find(trimmed, "\226\156", 1, true) then
+                    return true
+                end
+                if #trimmed >= 2 and #trimmed <= 4 and string.byte(trimmed, 1) >= 128 then
                     return true
                 end
             end
         end
     end
 
-    -- 3. Bright white/light checkmark ImageLabel / ImageButton (never mistakes dark-blue checkbox for check!)
-    for _, d in ipairs(desc) do
+    for _, d in ipairs(objects) do
         if d ~= labelObj and (d:IsA("ImageLabel") or d:IsA("ImageButton")) then
             local okV, vis = pcall(function() return d.Visible end)
             local okTr, tr = pcall(function() return d.ImageTransparency end)
@@ -1289,16 +1356,16 @@ local function isToggleRowChecked(row, labelObj)
             local okCol, col = pcall(function() return d.ImageColor3 end)
             local isNineSlice = okSc and sc == Enum.ScaleType.Slice
 
-            if okV and vis and (not okTr or tr < 0.5) and hasNonZeroGuiSize(d)
+            if okV and vis and (not okTr or tr < 0.6) and hasNonZeroGuiSize(d)
                 and okImg and type(img) == "string" and img ~= "" and not isNineSlice then
                 local lowName = string.lower(d.Name)
-                local isNamedCheck = string.find(lowName, "check", 1, true) ~= nil
-                    or string.find(lowName, "tick", 1, true) ~= nil
-                    or string.find(lowName, "mark", 1, true) ~= nil
-                    or string.find(lowName, "icon", 1, true) ~= nil
-                local isBright = okCol and col and ((col.R + col.G + col.B) >= 1.55)
-                local isInnerChild = (d.Parent ~= nil and d.Parent ~= row)
-                if isBright and (isNamedCheck or (isInnerChild and not d:IsA("GuiButton"))) then
+                local isBackgroundAsset = string.find(lowName, "bg", 1, true) ~= nil
+                    or string.find(lowName, "back", 1, true) ~= nil
+                    or string.find(lowName, "shadow", 1, true) ~= nil
+                    or string.find(lowName, "stroke", 1, true) ~= nil
+                    or string.find(lowName, "border", 1, true) ~= nil
+                local isBright = okCol and col and ((col.R + col.G + col.B) >= 1.40)
+                if isBright and not isBackgroundAsset then
                     return true
                 end
             end
@@ -1308,10 +1375,9 @@ local function isToggleRowChecked(row, labelObj)
     return false
 end
 
--- Snapshots structural/checkmark properties of row + descendants (ignores transient hover bg colors)
-local function snapshotRowCheckState(row)
+local function snapshotRowCheckState(objects)
     local parts = {}
-    local function record(d)
+    for _, d in ipairs(objects) do
         pcall(function()
             if d:IsA("TextLabel") or d:IsA("TextButton") then
                 table.insert(parts, d.Name .. ":T:" .. tostring(d.Visible) .. ":" .. tostring(d.Text) .. ":" .. string.format("%.1f", d.TextTransparency) .. ":" .. tostring(d.Size))
@@ -1322,17 +1388,27 @@ local function snapshotRowCheckState(row)
             end
         end)
     end
-    record(row)
-    local okDesc, desc = pcall(function() return row:GetDescendants() end)
-    if okDesc and type(desc) == "table" then
-        for _, d in ipairs(desc) do
-            record(d)
-        end
-    end
     return table.concat(parts, "|")
 end
 
--- Safely invokes connection list with full pcall around c.Function (prevents Delta C-closure crashes)
+local function describeRowObjects(row, objects)
+    local parts = { "row=" .. row.ClassName .. "(" .. row.Name .. ")#" .. tostring(#objects) }
+    for i = 1, math.min(#objects, 10) do
+        local d = objects[i]
+        pcall(function()
+            if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+                local c = d.ImageColor3
+                table.insert(parts, d.ClassName .. "(" .. d.Name .. ",v=" .. tostring(d.Visible) .. ",tr=" .. string.format("%.1f", d.ImageTransparency) .. ",rgb=" .. string.format("%.1f", c.R + c.G + c.B) .. ",img=" .. tostring(d.Image ~= "") .. ")")
+            elseif d:IsA("TextLabel") or d:IsA("TextButton") then
+                table.insert(parts, d.ClassName .. "(" .. d.Name .. ",v=" .. tostring(d.Visible) .. ",tr=" .. string.format("%.1f", d.TextTransparency) .. ",t=" .. tostring(d.Text):sub(1, 14) .. ")")
+            elseif d:IsA("Frame") then
+                table.insert(parts, "Frame(" .. d.Name .. ",v=" .. tostring(d.Visible) .. ")")
+            end
+        end)
+    end
+    return table.concat(parts, ";")
+end
+
 local function invokeConnectionList(conns, mode, arg1, arg2)
     local fired = false
     for _, c in ipairs(conns) do
@@ -1368,15 +1444,26 @@ local function makeFakeInput(inputType, inputState)
     }
 end
 
-local function tryFireElementUntilChanged(guiObj, row, targetLabel, beforeSnap, triedLog)
-    local function didChange()
+local function tryFireElementSafely(guiObj, row, objects, targetLabel, desiredState, beforeSnap, triedLog)
+    local function evaluateAndRevertIfUnsafe(fireActionFn, tag)
+        table.insert(triedLog, tag)
         task.wait(0.45)
-        if isToggleRowChecked(row, targetLabel) then return true end
-        return snapshotRowCheckState(row) ~= beforeSnap
+        if isToggleRowChecked(row, objects, targetLabel) == desiredState then
+            return "matched"
+        end
+        if snapshotRowCheckState(objects) ~= beforeSnap then
+            -- Visual changed without reaching desiredState -> immediately revert & lock!
+            pcall(fireActionFn)
+            task.wait(0.35)
+            if isToggleRowChecked(row, objects, targetLabel) == desiredState then
+                return "matched"
+            end
+            return "reverted"
+        end
+        return "none"
     end
 
     if getconnections then
-        -- 1. Standard GuiButton signals: try c:Fire() first, then c.Function() if row unchanged
         if guiObj:IsA("GuiButton") then
             for _, sigName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down" }) do
                 local okSig, sig = pcall(function() return guiObj[sigName] end)
@@ -1384,7 +1471,8 @@ local function tryFireElementUntilChanged(guiObj, row, targetLabel, beforeSnap, 
                     local okC, conns = pcall(getconnections, sig)
                     if okC and type(conns) == "table" and #conns > 0 then
                         for _, mode in ipairs({ "fire", "fn" }) do
-                            if invokeConnectionList(conns, mode) then
+                            local function doClick()
+                                local fired = invokeConnectionList(conns, mode)
                                 if sigName == "MouseButton1Down" then
                                     local okUp, upSig = pcall(function() return guiObj.MouseButton1Up end)
                                     if okUp and upSig then
@@ -1394,8 +1482,11 @@ local function tryFireElementUntilChanged(guiObj, row, targetLabel, beforeSnap, 
                                         end
                                     end
                                 end
-                                table.insert(triedLog, guiObj.ClassName .. "(" .. guiObj.Name .. ")@" .. sigName .. ":" .. mode)
-                                if didChange() then return true end
+                                return fired
+                            end
+                            if doClick() then
+                                local res = evaluateAndRevertIfUnsafe(doClick, guiObj.ClassName .. "(" .. guiObj.Name .. ")@" .. sigName .. ":" .. mode)
+                                if res ~= "none" then return res end
                             end
                         end
                     end
@@ -1403,7 +1494,6 @@ local function tryFireElementUntilChanged(guiObj, row, targetLabel, beforeSnap, 
             end
         end
 
-        -- 2. Custom UI InputBegan / InputEnded (tests MouseButton1 AND Touch via c.Function & c:Fire)
         local okIn, inSig = pcall(function() return guiObj.InputBegan end)
         local okEnd, endSig = pcall(function() return guiObj.InputEnded end)
         local inConns, endConns = nil, nil
@@ -1419,50 +1509,62 @@ local function tryFireElementUntilChanged(guiObj, row, targetLabel, beforeSnap, 
         if inConns or endConns then
             for _, iType in ipairs({ Enum.UserInputType.MouseButton1, Enum.UserInputType.Touch }) do
                 for _, mode in ipairs({ "fn", "fire" }) do
-                    local fired = false
-                    if inConns then
-                        fired = invokeConnectionList(inConns, mode, makeFakeInput(iType, Enum.UserInputState.Begin), false) or fired
+                    local function doInput()
+                        local fired = false
+                        if inConns then
+                            fired = invokeConnectionList(inConns, mode, makeFakeInput(iType, Enum.UserInputState.Begin), false) or fired
+                        end
+                        if endConns then
+                            fired = invokeConnectionList(endConns, mode, makeFakeInput(iType, Enum.UserInputState.End), false) or fired
+                        end
+                        return fired
                     end
-                    if endConns then
-                        fired = invokeConnectionList(endConns, mode, makeFakeInput(iType, Enum.UserInputState.End), false) or fired
-                    end
-                    if fired then
-                        table.insert(triedLog, guiObj.ClassName .. "(" .. guiObj.Name .. ")@Input_" .. iType.Name .. ":" .. mode)
-                        if didChange() then return true end
+                    if doInput() then
+                        local res = evaluateAndRevertIfUnsafe(doInput, guiObj.ClassName .. "(" .. guiObj.Name .. ")@Input_" .. iType.Name .. ":" .. mode)
+                        if res ~= "none" then return res end
                     end
                 end
             end
         end
     end
 
-    -- 3. Fallback to firesignal() even if getconnections exists (covers Delta builds where c:Fire() is a no-op)
     if firesignal and guiObj:IsA("GuiButton") then
         for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
             local okSig, sig = pcall(function() return guiObj[sigName] end)
             if okSig and sig then
-                if pcall(firesignal, sig) then
-                    table.insert(triedLog, guiObj.ClassName .. "(" .. guiObj.Name .. ")@fs:" .. sigName)
-                    if didChange() then return true end
+                local function doFireSig()
+                    return pcall(firesignal, sig)
+                end
+                if doFireSig() then
+                    local res = evaluateAndRevertIfUnsafe(doFireSig, guiObj.ClassName .. "(" .. guiObj.Name .. ")@fs:" .. sigName)
+                    if res ~= "none" then return res end
                 end
             end
         end
     end
 
-    return false
+    return "none"
 end
 
-local function tryClickRedCannonUI()
-    local targetLabel = findRedCannonLabelLive()
+local autoClickLocks = {}
+
+local function trySetToggleUI(searchPhrase, desiredState)
+    local targetLabel = findToggleLabelLive(searchPhrase)
     if not targetLabel then return "not_found", "label_missing" end
 
-    local row = findToggleRow(targetLabel)
+    local row, objects = findToggleRowAndSiblings(targetLabel, searchPhrase)
 
-    -- Never click if already checked!
-    if isToggleRowChecked(row, targetLabel) then
-        return "already_on", "already_checked:" .. row.ClassName
+    -- 1. Already in desired state -> NEVER click!
+    if isToggleRowChecked(row, objects, targetLabel) == desiredState then
+        return "already_ok", "already_" .. tostring(desiredState) .. "|" .. describeRowObjects(row, objects)
     end
 
-    -- Collect clickable candidates in strict priority order (checkbox buttons -> row buttons -> Frames)
+    -- 2. Safety lock if an earlier click reverted
+    if autoClickLocks[searchPhrase] then
+        return "locked", "safety_locked|" .. describeRowObjects(row, objects)
+    end
+
+    -- 3. Collect clickable candidates in priority order
     local seen = {}
     local p1, p2, p3 = {}, {}, {}
     local function addCand(obj)
@@ -1470,7 +1572,7 @@ local function tryClickRedCannonUI()
         seen[obj] = true
         if obj:IsA("GuiButton") then
             local okSz, sz = pcall(function() return obj.AbsoluteSize end)
-            if okSz and sz and sz.X > 0 and sz.X <= 85 and sz.Y > 0 and sz.Y <= 85 then
+            if okSz and sz and sz.X > 0 and sz.X <= 95 and sz.Y > 0 and sz.Y <= 95 then
                 table.insert(p1, obj)
             else
                 table.insert(p2, obj)
@@ -1480,8 +1582,9 @@ local function tryClickRedCannonUI()
         end
     end
 
-    for _, ch in ipairs(row:GetDescendants()) do addCand(ch) end
-    addCand(row)
+    for _, ch in ipairs(objects) do
+        if ch ~= targetLabel then addCand(ch) end
+    end
     addCand(targetLabel)
 
     local candidates = {}
@@ -1489,60 +1592,94 @@ local function tryClickRedCannonUI()
         for _, item in ipairs(list) do table.insert(candidates, item) end
     end
 
-    local beforeSnap = snapshotRowCheckState(row)
+    local beforeSnap = snapshotRowCheckState(objects)
     local triedLog = {}
 
     for _, cand in ipairs(candidates) do
-        if tryFireElementUntilChanged(cand, row, targetLabel, beforeSnap, triedLog) then
-            return "enabled", "clicked:" .. table.concat(triedLog, ",")
+        local res = tryFireElementSafely(cand, row, objects, targetLabel, desiredState, beforeSnap, triedLog)
+        if res == "matched" then
+            return "changed", "clicked:" .. table.concat(triedLog, ",") .. "|" .. describeRowObjects(row, objects)
+        elseif res == "reverted" then
+            autoClickLocks[searchPhrase] = true
+            return "reverted", "auto_reverted:" .. table.concat(triedLog, ",") .. "|" .. describeRowObjects(row, objects)
         end
     end
 
-    return "clicked_unverified", "row=" .. row.ClassName .. "(" .. row.Name .. ") cands=" .. tostring(#candidates) .. " tried=" .. table.concat(triedLog, ",")
+    return "clicked_unverified", describeRowObjects(row, objects) .. "|tried=" .. table.concat(triedLog, ",")
 end
 
 local function ensureRedCannonEnabled()
-    if not CONFIG.AUTO_RED_CANNON or isReconnecting then return end
+    if not (CONFIG.AUTO_RED_CANNON or CONFIG.AUTO_DISABLE_JUMP_SHORTCUTS) or isReconnecting then return end
     task.spawn(function()
-        -- Check at +6s, +18s, and +34s (covers fast load AND delayed Atlas Auto-Load Config overwrites)
-        local checkpoints = { 6, 12, 16 }
-        for idx, gap in ipairs(checkpoints) do
-            task.wait(gap)
-            if isReconnecting then return end
-            local uiRes, detail = tryClickRedCannonUI()
-            local info = "pass" .. tostring(idx) .. ":" .. tostring(uiRes) .. ":" .. tostring(detail) .. ":wsPatched=" .. tostring(workspacePatchedCount)
-            writeCannonDebug(info)
+        local function runPass(passLabel, allowGC)
+            -- 1. Enforce Use Red Cannon = ON
+            if CONFIG.AUTO_RED_CANNON then
+                local uiRes, detail = trySetToggleUI("red cannon", true)
+                local info = passLabel .. ":rc=" .. tostring(uiRes) .. ":" .. tostring(detail) .. ":wsPatched=" .. tostring(workspacePatchedCount)
+                writeCannonDebug(info)
 
-            if uiRes == "enabled" or uiRes == "already_on" then
-                redCannonConfirmed = true
-                if fpsLockedTo15 then
-                    refreshSteadyPill()
-                else
-                    setStatus("A5.3: CANNON ON", Color3.fromRGB(22, 110, 68))
-                end
-            elseif uiRes == "not_found" or uiRes == "clicked_unverified" then
-                local gcHit, gcCount = tryEnableRedCannonInEnvAndGC(idx >= 2)
-                if gcHit then
+                if uiRes == "changed" or uiRes == "already_ok" then
                     redCannonConfirmed = true
-                    writeCannonDebug(info .. "|gcHits=" .. tostring(gcCount))
                     if fpsLockedTo15 then
                         refreshSteadyPill()
                     else
-                        setStatus("A5.3: CANNON ON", Color3.fromRGB(22, 110, 68))
+                        setStatus("A5.5: CANNON ON", Color3.fromRGB(22, 110, 68))
+                    end
+                else
+                    redCannonConfirmed = false
+                    if uiRes == "not_found" or uiRes == "clicked_unverified" then
+                        local gcHit, gcCount = tryEnableRedCannonInEnvAndGC(allowGC)
+                        if gcHit then
+                            redCannonConfirmed = true
+                            writeCannonDebug(info .. "|gcHits=" .. tostring(gcCount))
+                            if fpsLockedTo15 then
+                                refreshSteadyPill()
+                            else
+                                setStatus("A5.5: CANNON ON", Color3.fromRGB(22, 110, 68))
+                            end
+                        end
+                    end
+                    if fpsLockedTo15 then
+                        refreshSteadyPill()
                     end
                 end
             end
+
+            -- 2. Enforce Use Jump Shortcuts = OFF (prevents 15fps ledge-stuck loops)
+            if CONFIG.AUTO_DISABLE_JUMP_SHORTCUTS and not isReconnecting then
+                trySetToggleUI("jump shortcuts", false)
+            end
+        end
+
+        -- Fast boot passes at +5s, +15s, +30s
+        local bootGaps = { 5, 10, 15 }
+        for idx, gap in ipairs(bootGaps) do
+            task.wait(gap)
+            if isReconnecting then return end
+            runPass("boot" .. tostring(idx), idx >= 2)
+        end
+
+        -- Continuous Always-Check watcher for the entire session
+        local interval = CONFIG.RED_CANNON_CHECK_SEC or 0
+        if interval <= 0 then return end
+
+        local cycle = 0
+        while not isReconnecting do
+            task.wait(interval)
+            if isReconnecting then return end
+            cycle = cycle + 1
+            runPass("watch" .. tostring(cycle), (cycle % 5) == 0)
         end
     end)
 end
 
--- Layer 1 runs BEFORE Atlas executes so any saved config already has Use Red Cannon = true
+-- Layer 1 runs BEFORE Atlas executes so saved configs already have Red Cannon ON (Jump Shortcuts untouched)
 patchAtlasWorkspaceConfigs()
 
 local remaining = netDelay - (os.clock() - bootStart)
 if remaining > 0 then
     if prevRejoinTag == "NONE" then
-        setStatus("A5.3: WAIT " .. tostring(math.ceil(remaining)) .. "s")
+        setStatus("A5.5: WAIT " .. tostring(math.ceil(remaining)) .. "s")
     end
     task.wait(remaining)
 end
@@ -1562,7 +1699,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             atlasLoaded = true
             break
         elseif preState == "home_only" then
-            setStatus("A5.3: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.5: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas partial load: Home tab only (missing Farming/Combat)", "RJ:HOME")
             return
         end
@@ -1571,7 +1708,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
     local chunk = nil
     local usedCacheThisTry = false
 
-    setStatus("A5.3: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
+    setStatus("A5.5: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
     local okNet, source = httpGetWithTimeout(CONFIG.ATLAS_URL, 15)
     if okNet then
         chunk = validateLua(source)
@@ -1586,7 +1723,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             chunk = validateLua(fallbackSrc)
             if chunk then
                 usedCacheThisTry = true
-                setStatus("A5.3: CACHE " .. tostring(attempt))
+                setStatus("A5.5: CACHE " .. tostring(attempt))
             end
         end
     end
@@ -1613,7 +1750,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             elseif state == "home_only" and not sawShell then
                 sawShell = true
                 shellSeenAt = os.clock()
-                setStatus("A5.3: TABS WAIT", Color3.fromRGB(135, 95, 20))
+                setStatus("A5.5: TABS WAIT", Color3.fromRGB(135, 95, 20))
             end
         end
 
@@ -1621,7 +1758,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             break
         elseif sawShell then
             if usedCacheThisTry then clearCache() end
-            setStatus("A5.3: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.5: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas stuck on Home-only after " .. tostring(CONFIG.SIDEBAR_WAIT_SEC) .. "s", "RJ:HOME")
             return
         elseif usedCacheThisTry then
@@ -1632,7 +1769,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
 
     if attempt < CONFIG.MAX_LOAD_ATTEMPTS then
         local waitGap = backoffSchedule[attempt] or 20
-        setStatus("A5.3: RETRY " .. tostring(waitGap) .. "s")
+        setStatus("A5.5: RETRY " .. tostring(waitGap) .. "s")
         task.wait(waitGap)
     end
 end
@@ -1645,7 +1782,7 @@ end
 -- Release LOADER_PROG.lua handshake & start Auto "Use Red Cannon" verifier
 env.ATLAS_BOOT_READY = true
 ensureRedCannonEnabled()
-setStatus((prevRejoinTag ~= "NONE") and ("A5.3: P=" .. prevRejoinTag) or "A5.3: SETTLE", Color3.fromRGB(28, 86, 118))
+setStatus((prevRejoinTag ~= "NONE") and ("A5.5: P=" .. prevRejoinTag) or "A5.5: SETTLE", Color3.fromRGB(28, 86, 118))
 
 task.spawn(function()
     task.wait(CONFIG.SETTLE_BEFORE_15FPS)
@@ -1898,8 +2035,81 @@ task.spawn(function()
 end)
 
 -- ==========================================
--- PHASE 6: LIVE RAM + RC BADGE + OPTIONAL WATCHDOG (NO FALSE REJOINS)
+-- PHASE 6: LIVE RAM + RC BADGE + SMART ANTI-STUCK RESCUE (ZERO-TWEEN, ZERO-REJOIN)
 -- ==========================================
+local function sampleMoveOrJumpIntent()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    local active = false
+    pcall(function()
+        if hum.MoveDirection.Magnitude > 0.08 then
+            active = true
+        elseif hum.Jump then
+            active = true
+        else
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.Jumping
+                or st == Enum.HumanoidStateType.Freefall
+                or st == Enum.HumanoidStateType.Climbing then
+                active = true
+            end
+        end
+    end)
+    return active
+end
+
+local function performSafePhysicsNudge()
+    -- Legit non-tween unstick: briefly raise FPS to 45 for clean Roblox jump physics, hop & sidestep
+    setStatus("A5.5: NUDGE", Color3.fromRGB(38, 102, 138))
+    applyFPS(45)
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hum and hrp and hum.Health > 0 then
+            local backDir = -hrp.CFrame.LookVector
+            local sideSign = (math.random(0, 1) == 0) and -1 or 1
+            local nudgeDir = Vector3.new(
+                backDir.X + (hrp.CFrame.RightVector.X * sideSign * 0.7),
+                0,
+                backDir.Z + (hrp.CFrame.RightVector.Z * sideSign * 0.7)
+            )
+            if nudgeDir.Magnitude > 0.01 then
+                nudgeDir = nudgeDir.Unit
+            end
+            hum.Jump = true
+            hum:Move(nudgeDir, false)
+            task.wait(0.8)
+            hum.Jump = true
+            hum:Move(nudgeDir, false)
+            task.wait(0.8)
+            hum:Move(Vector3.new(0, 0, 0), false)
+        end
+    end)
+    task.wait(2)
+    if not isReconnecting and fpsLockedTo15 then
+        applyFPS(CONFIG.FPS_CAP)
+        refreshSteadyPill()
+    end
+end
+
+local function performSafeHiveReset()
+    -- Standard Roblox Character Reset (same as R -> Enter in BSS): respawns cleanly at hive with ZERO rejoin!
+    setStatus("A5.5: UNSTUCK", Color3.fromRGB(165, 92, 20))
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            hum.Health = 0
+        end
+    end)
+    task.wait(6)
+    if not isReconnecting and fpsLockedTo15 then
+        refreshSteadyPill()
+    end
+end
+
 task.spawn(function()
     local sessionStart = os.clock()
     local maxSessionSec = (CONFIG.MAX_SESSION_MINS > 0)
@@ -1919,7 +2129,7 @@ task.spawn(function()
         end
         if isReconnecting then return end
         if not farmConfirmed then
-            setStatus("A5.3: NO FARM!", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.5: NO FARM!", Color3.fromRGB(160, 75, 20))
             triggerReconnect("First-farm timeout", "RJ:NOFARM")
             return
         end
@@ -1927,52 +2137,91 @@ task.spawn(function()
 
     local highRamStrikes = 0
     local stuckSeconds = 0
-    local lastPos, lastHoney, lastPollen = sampleBotActivity()
+    local nudgedThisStuck = false
+    local sawWalkOrJumpThisStuck = false
+    local tickCount = 0
+    local anchorPos, lastHoney, lastPollen = sampleBotActivity()
 
     while not isReconnecting do
-        task.wait(30)
-        if isReconnecting then return end
-        hookTargetedFolders()
-
-        if maxSessionSec > 0 and (os.clock() - sessionStart) >= maxSessionSec then
-            triggerReconnect("Scheduled 4h memory-flush rejoin", "RJ:4H")
-            return
+        -- Sample walk/jump intent 3x during each 15s cycle so intermittent MoveTo pulses are always caught
+        for _ = 1, 3 do
+            task.wait(5)
+            if isReconnecting then return end
+            if sampleMoveOrJumpIntent() then
+                sawWalkOrJumpThisStuck = true
+            end
         end
 
-        local okMem, memMb = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
-        if okMem and type(memMb) == "number" then
-            lastMemMb = math.floor(memMb)
-            if fpsLockedTo15 and not isReconnecting then
-                refreshSteadyPill()
+        tickCount = tickCount + 1
+        if (tickCount % 2) == 0 then
+            hookTargetedFolders()
+
+            if maxSessionSec > 0 and (os.clock() - sessionStart) >= maxSessionSec then
+                triggerReconnect("Scheduled 4h memory-flush rejoin", "RJ:4H")
+                return
             end
-            if CONFIG.MAX_RAM_MB > 0 then
-                if memMb >= CONFIG.MAX_RAM_MB then
-                    highRamStrikes = highRamStrikes + 1
-                    if highRamStrikes >= 2 then
-                        triggerReconnect("RAM ceiling reached: " .. tostring(lastMemMb) .. "MB", "RJ:RAM")
-                        return
+
+            local okMem, memMb = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+            if okMem and type(memMb) == "number" then
+                lastMemMb = math.floor(memMb)
+                if fpsLockedTo15 and not isReconnecting then
+                    refreshSteadyPill()
+                end
+                if CONFIG.MAX_RAM_MB > 0 then
+                    if memMb >= CONFIG.MAX_RAM_MB then
+                        highRamStrikes = highRamStrikes + 1
+                        if highRamStrikes >= 2 then
+                            triggerReconnect("RAM ceiling reached: " .. tostring(lastMemMb) .. "MB", "RJ:RAM")
+                            return
+                        end
+                    else
+                        highRamStrikes = 0
                     end
-                else
-                    highRamStrikes = 0
                 end
             end
         end
 
-        if CONFIG.STUCK_TIMEOUT > 0 then
+        if CONFIG.ANTI_STUCK_ENABLED or CONFIG.STUCK_TIMEOUT > 0 then
             local curPos, curHoney, curPollen = sampleBotActivity()
             if curPos and curHoney ~= nil and curPollen ~= nil then
-                if lastPos ~= nil then
-                    local moved = (curPos - lastPos).Magnitude
-                    if moved < 4 and curHoney == lastHoney and curPollen == lastPollen then
-                        stuckSeconds = stuckSeconds + 30
+                if anchorPos ~= nil then
+                    -- Measure HORIZONTAL XZ distance so jumping up-and-down on a ledge still counts as stuck!
+                    local dx = curPos.X - anchorPos.X
+                    local dz = curPos.Z - anchorPos.Z
+                    local horizMoved = math.sqrt((dx * dx) + (dz * dz))
+
+                    if horizMoved < 7 and curHoney == lastHoney and curPollen == lastPollen then
+                        stuckSeconds = stuckSeconds + 15
                     else
                         stuckSeconds = 0
+                        nudgedThisStuck = false
+                        sawWalkOrJumpThisStuck = false
+                        anchorPos = curPos
                     end
+                else
+                    anchorPos = curPos
                 end
-                lastPos = curPos
+
                 lastHoney = curHoney
                 lastPollen = curPollen
-                if stuckSeconds >= CONFIG.STUCK_TIMEOUT then
+
+                -- Smart Anti-Stuck Rescue: only fires when bot was actively trying to walk/jump (never resets idle bots!)
+                if CONFIG.ANTI_STUCK_ENABLED and sawWalkOrJumpThisStuck then
+                    local nudgeSec = CONFIG.ANTI_STUCK_NUDGE_SEC or 45
+                    local resetSec = CONFIG.ANTI_STUCK_RESET_SEC or 105
+                    if nudgeSec > 0 and not nudgedThisStuck and stuckSeconds >= nudgeSec then
+                        nudgedThisStuck = true
+                        performSafePhysicsNudge()
+                    elseif resetSec > 0 and stuckSeconds >= resetSec then
+                        stuckSeconds = 0
+                        nudgedThisStuck = false
+                        sawWalkOrJumpThisStuck = false
+                        performSafeHiveReset()
+                        anchorPos, lastHoney, lastPollen = sampleBotActivity()
+                    end
+                end
+
+                if CONFIG.STUCK_TIMEOUT > 0 and stuckSeconds >= CONFIG.STUCK_TIMEOUT then
                     triggerReconnect("Watchdog: Bot frozen for " .. tostring(stuckSeconds) .. "s", "RJ:STUCK")
                     return
                 end
