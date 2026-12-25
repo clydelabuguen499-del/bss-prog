@@ -1,14 +1,13 @@
 -- ==========================================
--- ATLAS MAX-STABILITY v5.7 (INSTANT RC+ CACHE + 20s WATCHER + ANTI-STUCK RESCUE)
--- FIXES IN v5.7 (based on live Atlas v1.0 debug dump):
---   + Fixes 4-minute delay: runs GC/Toggle discovery at +6s, +16s, +30s, +50s (instead of waiting for watch5!)
---   + Fixes RC+ reverting to RC? on Home tab: caches discovered Atlas Red Cannon toggle/flag objects
---     in memory so every 20s watcher check verifies & keeps RC+ in <0.1ms with ZERO getgc lag
---   + Exact Atlas v1.0 Switch UI support: directly targets Frame(Switch) -> TextButton(Switch, Text="✓")
---     + TextLabel(Title, Text="Use Red Cannon"), plus auto-nav & VIM tap fallback if needed
---   + Recognizes accounts that ALREADY boot with Use Red Cannon = true (immediate RC+, never unchecks)
---   + Keeps AUTO_DISABLE_JUMP_SHORTCUTS = false (Jump Shortcuts stays ON) + Anti-Stuck Rescue (45s nudge / 105s hive reset)
---   + Keeps all v5.6 audited fixes (Safe 1-Hop Small Server, Early-Kick Guard, Zero Residual Hop Errors, CoreGui Chat hide)
+-- ATLAS MAX-STABILITY v5.9 (FINAL AUDITED BEESMAS ANTI-LAG EDITION)
+-- FINAL AUDIT FIXES IN v5.9:
+--   + Raised MAX_RAM_MB to 2350 (3 strikes / 90s) so Beesmas ~1800-1950MB never false-rejoins (prevents RJ:RAM loop)
+--   + Fixed RC+ ground-truth conflict: when live UI is visible & unchecked, memory cache can no longer falsely report RC+
+--   + Added dynamic CurrentCamera re-hook (keeps killing camera-attached Beesmas snow even if camera resets/recreates)
+--   + Added isNudging guard so 30s FPS-lock loop never cancels 45fps Anti-Stuck Nudge mid-jump
+--   + Switched [3D]/[2D] button to .Activated (reliable on Android touch + cloud mouse) & auto-restores 3D on reconnect
+--   + Keeps ALL v5.8 features (Live Beesmas VFX/Snowstorm killer, 1-Tap [3D]/[2D] GPU saver, Instant RC+ cache + 20s watcher,
+--     Jump Shortcuts kept ON, Smart Anti-Stuck Rescue 45s nudge / 105s hive reset, Safe 1-Hop Small Server, CoreGui Chat hide)
 -- ==========================================
 local CONFIG = {
     PLACE_ID            = 1537690962,
@@ -19,7 +18,7 @@ local CONFIG = {
     RECONNECT_DELAY     = 12,    -- Base seconds before rejoin (+0-5s random)
     SESSION_LOCK_DELAY  = 105,   -- Cooldown on BSS 'Session locked' so save file unlocks
     BOOT_FPS_CAP        = 60,    -- Full speed during Atlas 15s catalogue/config boot
-    FPS_CAP             = 15,    -- Locked 15 FPS after Atlas settles (3D always ON)
+    FPS_CAP             = 12,    -- Beesmas-tuned 12 FPS after Atlas settles (saves ~20% GPU/CPU per clone)
     SETTLE_BEFORE_15FPS = 12,    -- Seconds at 60 FPS after Atlas opens so config/hive claim finish
     HIDE_CHAT_GUI       = true,  -- Hides Chat/Emotes/PlayerList/Backpack (re-applied after CoreGui init)
     SHIFT_HONEY_BAR     = true,  -- Shifts Honey/Pollen bar right
@@ -31,16 +30,18 @@ local CONFIG = {
     ANTI_STUCK_RESET_SEC      = 105,   -- Seconds wedged on ledge before clean respawn at hive (Humanoid.Health = 0)
     HONEY_OFFSET_X      = 75,
 
-    -- GPU & Memory Reducers (3D stays ON, normal visible map)
+    -- Beesmas GPU & Memory Reducers
+    BEESMAS_ANTI_LAG    = true,  -- Live Snowstorm/Weather/Light/Particle/Sound killer (safe for Collectibles)
+    DISABLE_3D_ON_SETTLE = false,-- Set true to auto-turn 3D OFF after settle (or tap the [3D] button on screen anytime)
     SKY_CAMERA_CULL     = false, -- Keep false so map/bot stay visible
     CAMERA_FOV          = 5,     -- Used only if SKY_CAMERA_CULL = true
     HIDE_BEES           = true,  -- Hides bee meshes/wings via LocalTransparencyModifier
-    MAX_RAM_MB          = 0,     -- OFF by default (check live MB on green pill first)
-    MAX_SESSION_MINS    = 240,   -- Staggered 4h memory-flush rejoin (0 = off)
+    MAX_RAM_MB          = 2350,  -- Clean rejoin after 3 strikes (90s) >= 2350MB BEFORE Android OOM (safe above Beesmas ~1850MB)
+    MAX_SESSION_MINS    = 180,   -- Staggered 3h memory-flush rejoin for Beesmas RAM leaks (0 = off)
 
     -- Official Safe 1.0 Loader & Gentle Watchdogs (No False Rejoins)
     ATLAS_URL           = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
-    CACHE_FILE          = "atlas_cache_v57.lua",
+    CACHE_FILE          = "atlas_cache_v59.lua",
     CANNON_DEBUG_FILE   = "atlas_cannon_debug.txt",
     LAST_REJOIN_FILE    = "atlas_last_rejoin.txt",
     HOP_TS_FILE         = "atlas_last_hop_ts.txt",
@@ -65,8 +66,8 @@ end
 if game.PlaceId ~= 0 and game.PlaceId ~= CONFIG.PLACE_ID then return end
 
 local env = (getgenv and getgenv()) or _G
-if env.ATLAS_MAX_V57 then return end
-env.ATLAS_MAX_V57 = true
+if env.ATLAS_MAX_V59 then return end
+env.ATLAS_MAX_V59 = true
 env.ATLAS_BOOT_READY = false
 
 -- Wipe stale cache files from older versions
@@ -77,7 +78,7 @@ if delfile and isfile then
         "atlas_cache_v45.lua", "atlas_cache_v46.lua",
         "atlas_cache_v47.lua", "atlas_cache_v48.lua",
         "atlas_cache_v49.lua", "atlas_cache_v50.lua",
-        "atlas_cache_v51.lua", "atlas_cache_v52.lua", "atlas_cache_v53.lua", "atlas_cache_v54.lua", "atlas_cache_v55.lua", "atlas_cache_v56.lua",
+        "atlas_cache_v51.lua", "atlas_cache_v52.lua", "atlas_cache_v53.lua", "atlas_cache_v54.lua", "atlas_cache_v55.lua", "atlas_cache_v56.lua", "atlas_cache_v57.lua", "atlas_cache_v58.lua",
     }) do
         pcall(function()
             if isfile(oldFile) then delfile(oldFile) end
@@ -94,6 +95,7 @@ local HttpService     = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local VirtualUser     = game:GetService("VirtualUser")
 local Stats           = game:GetService("Stats")
+local RunService      = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -142,7 +144,10 @@ local redCannonConfirmed = false
 local redCannonShortCode = ""
 local lastMemMb          = nil
 local statusLabel        = nil
-local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.7: P=" .. prevRejoinTag) or "A5.7: BOOT"
+local toggle3DBtn        = nil
+local is3DRenderEnabled  = true
+local isNudging          = false
+local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.9: P=" .. prevRejoinTag) or "A5.9: BOOT"
 local lastStatusColor    = (prevRejoinTag ~= "NONE") and Color3.fromRGB(115, 72, 24) or Color3.fromRGB(24, 28, 34)
 
 -- Deterministic 49-bot stagger derived from UserId
@@ -164,16 +169,33 @@ local function setStatus(text, bgColor)
     end
 end
 
+local function set3DRendering(enabled)
+    local target = (enabled == true)
+    local ok = pcall(function()
+        RunService:Set3dRenderingEnabled(target)
+    end)
+    if ok then
+        is3DRenderEnabled = target
+        if toggle3DBtn and toggle3DBtn.Parent then
+            pcall(function()
+                toggle3DBtn.Text = is3DRenderEnabled and "3D" or "2D"
+                toggle3DBtn.BackgroundColor3 = is3DRenderEnabled and Color3.fromRGB(32, 62, 96) or Color3.fromRGB(130, 68, 22)
+            end)
+        end
+    end
+end
+
 local function refreshSteadyPill()
     if isReconnecting or not fpsLockedTo15 then return end
     local rcTag = ""
     if CONFIG.AUTO_RED_CANNON then
         rcTag = redCannonConfirmed and " RC+" or (" RC?" .. tostring(redCannonShortCode or ""))
     end
+    local fpsTag = tostring(CONFIG.FPS_CAP or 12) .. "f"
     if lastMemMb then
-        setStatus("A5.7: 15f " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.9: " .. fpsTag .. " " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
     else
-        setStatus("A5.7: OK 15fps" .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.9: OK " .. fpsTag .. rcTag, Color3.fromRGB(22, 92, 46))
     end
 end
 
@@ -191,8 +213,8 @@ local function buildStatusPill(pGui)
 
         local lbl = Instance.new("TextLabel")
         lbl.Name = "StatusPill"
-        lbl.Size = UDim2.new(0, 174, 0, 18)
-        lbl.Position = UDim2.new(1, -182, 0, 114) -- Cleanly below PROG HUD on Redfinger & EysClone
+        lbl.Size = UDim2.new(0, 162, 0, 18)
+        lbl.Position = UDim2.new(1, -200, 0, 114) -- Cleanly below PROG HUD on Redfinger & EysClone
         lbl.BackgroundColor3 = lastStatusColor
         lbl.BackgroundTransparency = 0.22
         lbl.TextColor3 = Color3.fromRGB(235, 240, 245)
@@ -206,7 +228,30 @@ local function buildStatusPill(pGui)
         corner.CornerRadius = UDim.new(0, 5)
         corner.Parent = lbl
 
+        -- 1-Tap [3D]/[2D] GPU saver button right beside the status pill
+        local btn = Instance.new("TextButton")
+        btn.Name = "Toggle3DBtn"
+        btn.Size = UDim2.new(0, 28, 0, 18)
+        btn.Position = UDim2.new(1, -34, 0, 114)
+        btn.BackgroundColor3 = is3DRenderEnabled and Color3.fromRGB(32, 62, 96) or Color3.fromRGB(130, 68, 22)
+        btn.BackgroundTransparency = 0.18
+        btn.TextColor3 = Color3.fromRGB(235, 240, 245)
+        btn.TextSize = 10
+        btn.Font = Enum.Font.GothamBold
+        btn.Text = is3DRenderEnabled and "3D" or "2D"
+        btn.AutoButtonColor = true
+        btn.Parent = gui
+
+        local btnCorner = Instance.new("UICorner")
+        btnCorner.CornerRadius = UDim.new(0, 5)
+        btnCorner.Parent = btn
+
+        btn.Activated:Connect(function()
+            set3DRendering(not is3DRenderEnabled)
+        end)
+
         statusLabel = lbl
+        toggle3DBtn = btn
     end)
 end
 
@@ -313,9 +358,12 @@ local function triggerReconnect(reason, shortTag)
     if not CONFIG.AUTO_RECONNECT or isReconnecting then return end
     isReconnecting = true
     teleportMode = "reconnect"
+    if not is3DRenderEnabled then
+        set3DRendering(true)
+    end
     local tag = shortTag or "REJOIN"
     logRejoinReason(tag, reason)
-    setStatus("A5.7: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
+    setStatus("A5.9: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
 
     task.spawn(function()
         local lowerMsg = string.lower(tostring(reason or ""))
@@ -323,7 +371,7 @@ local function triggerReconnect(reason, shortTag)
             or string.find(lowerMsg, "player file", 1, true)
             or string.find(lowerMsg, "few minutes", 1, true) then
             local lockWait = (CONFIG.SESSION_LOCK_DELAY or 105) + math.random(0, 15)
-            setStatus("A5.7: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
+            setStatus("A5.9: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
             task.wait(lockWait)
         elseif string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
             task.wait(25)
@@ -484,21 +532,41 @@ pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 e
 pcall(function() settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01 end)
 pcall(function() UserSettings():GetService("UserGameSettings").MasterVolume = 0 end)
 
-pcall(function()
-    if sethiddenproperty then
-        pcall(sethiddenproperty, Lighting, "Technology", Enum.Technology.Compatibility)
-    end
-    Lighting.GlobalShadows = false
-    Lighting.FogEnd = 9e9
-    Lighting.Brightness = 1
-    Lighting.EnvironmentDiffuseScale = 0
-    Lighting.EnvironmentSpecularScale = 0
-    for _, obj in ipairs(Lighting:GetChildren()) do
-        if obj:IsA("PostEffect") or obj:IsA("Clouds") or obj:IsA("Atmosphere") then
-            obj:Destroy()
+local function flattenLighting()
+    pcall(function()
+        if sethiddenproperty then
+            pcall(sethiddenproperty, Lighting, "Technology", Enum.Technology.Compatibility)
         end
-    end
-end)
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+        Lighting.Brightness = 1
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        for _, obj in ipairs(Lighting:GetChildren()) do
+            if obj:IsA("PostEffect") or obj:IsA("Clouds") or obj:IsA("Atmosphere") then
+                obj:Destroy()
+            end
+        end
+    end)
+end
+
+flattenLighting()
+if CONFIG.BEESMAS_ANTI_LAG then
+    pcall(function()
+        Lighting.ChildAdded:Connect(function(child)
+            if isReconnecting or not child then return end
+            pcall(function()
+                if child:IsA("PostEffect") or child:IsA("Clouds") or child:IsA("Atmosphere") then
+                    task.defer(function()
+                        pcall(function()
+                            if child and child.Parent then child:Destroy() end
+                        end)
+                    end)
+                end
+            end)
+        end)
+    end)
+end
 
 pcall(function()
     local terrain = workspace:FindFirstChildOfClass("Terrain")
@@ -558,7 +626,7 @@ local function hopIfCrowded()
 
     -- Server is crowded -> wait full hopDelay + CoreStats load so BSS save file won't Session-Lock
     if prevRejoinTag == "NONE" then
-        setStatus("A5.7: HOP WAIT")
+        setStatus("A5.9: HOP WAIT")
     end
     local extraWait = math.max(8, hopDelay - 2)
     task.wait(extraWait)
@@ -573,7 +641,7 @@ local function hopIfCrowded()
         return
     end
 
-    setStatus("A5.7: HOPPING")
+    setStatus("A5.9: HOPPING")
     local url = "https://games.roblox.com/v1/games/"
         .. tostring(CONFIG.PLACE_ID)
         .. "/servers/Public?sortOrder=Asc&limit=100"
@@ -659,7 +727,7 @@ local gateDeadline = os.clock() + CONFIG.BOOT_TIMEOUT
 local playerGui, coreStats, rootPart = nil, nil, nil
 
 if prevRejoinTag == "NONE" then
-    setStatus("A5.7: SYNC")
+    setStatus("A5.9: SYNC")
 end
 while os.clock() < gateDeadline do
     if isReconnecting then return end
@@ -1941,7 +2009,7 @@ local function ensureRedCannonEnabled()
             if fpsLockedTo15 then
                 refreshSteadyPill()
             elseif isBootFlash then
-                setStatus("A5.7: CANNON ON", Color3.fromRGB(22, 110, 68))
+                setStatus("A5.9: CANNON ON", Color3.fromRGB(22, 110, 68))
             end
         end
 
@@ -1974,7 +2042,9 @@ local function ensureRedCannonEnabled()
                     .. "|" .. tostring(detail)
                 writeCannonDebug(info)
 
-                if uiConfirmed or cacheOk or gcOk then
+                local uiSawUnchecked = (uiRes ~= "not_found" and not uiConfirmed)
+                local effectiveOn = uiConfirmed or (not uiSawUnchecked and (cacheOk or gcOk))
+                if effectiveOn then
                     markRcOn(uiRes == "changed" or cacheFlipped > 0 or gcFlipped > 0)
                 else
                     redCannonConfirmed = false
@@ -2032,7 +2102,7 @@ patchAtlasWorkspaceConfigs()
 local remaining = netDelay - (os.clock() - bootStart)
 if remaining > 0 then
     if prevRejoinTag == "NONE" then
-        setStatus("A5.7: WAIT " .. tostring(math.ceil(remaining)) .. "s")
+        setStatus("A5.9: WAIT " .. tostring(math.ceil(remaining)) .. "s")
     end
     task.wait(remaining)
 end
@@ -2052,7 +2122,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             atlasLoaded = true
             break
         elseif preState == "home_only" then
-            setStatus("A5.7: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas partial load: Home tab only (missing Farming/Combat)", "RJ:HOME")
             return
         end
@@ -2061,7 +2131,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
     local chunk = nil
     local usedCacheThisTry = false
 
-    setStatus("A5.7: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
+    setStatus("A5.9: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
     local okNet, source = httpGetWithTimeout(CONFIG.ATLAS_URL, 15)
     if okNet then
         chunk = validateLua(source)
@@ -2076,7 +2146,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             chunk = validateLua(fallbackSrc)
             if chunk then
                 usedCacheThisTry = true
-                setStatus("A5.7: CACHE " .. tostring(attempt))
+                setStatus("A5.9: CACHE " .. tostring(attempt))
             end
         end
     end
@@ -2103,7 +2173,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             elseif state == "home_only" and not sawShell then
                 sawShell = true
                 shellSeenAt = os.clock()
-                setStatus("A5.7: TABS WAIT", Color3.fromRGB(135, 95, 20))
+                setStatus("A5.9: TABS WAIT", Color3.fromRGB(135, 95, 20))
             end
         end
 
@@ -2111,7 +2181,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             break
         elseif sawShell then
             if usedCacheThisTry then clearCache() end
-            setStatus("A5.7: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas stuck on Home-only after " .. tostring(CONFIG.SIDEBAR_WAIT_SEC) .. "s", "RJ:HOME")
             return
         elseif usedCacheThisTry then
@@ -2122,7 +2192,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
 
     if attempt < CONFIG.MAX_LOAD_ATTEMPTS then
         local waitGap = backoffSchedule[attempt] or 20
-        setStatus("A5.7: RETRY " .. tostring(waitGap) .. "s")
+        setStatus("A5.9: RETRY " .. tostring(waitGap) .. "s")
         task.wait(waitGap)
     end
 end
@@ -2135,18 +2205,23 @@ end
 -- Release LOADER_PROG.lua handshake & start Auto "Use Red Cannon" verifier
 env.ATLAS_BOOT_READY = true
 ensureRedCannonEnabled()
-setStatus((prevRejoinTag ~= "NONE") and ("A5.7: P=" .. prevRejoinTag) or "A5.7: SETTLE", Color3.fromRGB(28, 86, 118))
+setStatus((prevRejoinTag ~= "NONE") and ("A5.9: P=" .. prevRejoinTag) or "A5.9: SETTLE", Color3.fromRGB(28, 86, 118))
 
 task.spawn(function()
     task.wait(CONFIG.SETTLE_BEFORE_15FPS)
     if isReconnecting then return end
     fpsLockedTo15 = true
     applyFPS(CONFIG.FPS_CAP)
+    if CONFIG.DISABLE_3D_ON_SETTLE then
+        set3DRendering(false)
+    end
     refreshSteadyPill()
 
     while not isReconnecting do
         task.wait(30)
-        applyFPS(CONFIG.FPS_CAP)
+        if not isReconnecting and not isNudging then
+            applyFPS(CONFIG.FPS_CAP)
+        end
     end
 end)
 
@@ -2273,8 +2348,77 @@ end
 
 local particlesHooked = false
 local beesHooked = false
+local beesmasLiveHooked = false
+local hookedCameraRef = nil
+local collectiblesFolderRef = nil
+
+-- O(1) lookup table so DescendantAdded ignores 98% of instances in nanoseconds
+local FAST_VFX_CLASS_ACTION = {
+    ParticleEmitter = "disable",
+    Trail           = "disable",
+    Beam            = "disable",
+    Fire            = "disable",
+    Smoke           = "disable",
+    Sparkles        = "disable",
+    PointLight      = "disable",
+    SpotLight       = "disable",
+    SurfaceLight    = "disable",
+    Explosion       = "hide",
+    Sound           = "mute",
+}
+
+local function killDynamicBeesmasVfx(obj)
+    local action = FAST_VFX_CLASS_ACTION[obj.ClassName]
+    if not action then return end
+    if collectiblesFolderRef and collectiblesFolderRef.Parent then
+        local okIn, inColl = pcall(function() return obj:IsDescendantOf(collectiblesFolderRef) end)
+        if okIn and inColl then return end
+    end
+    task.defer(function()
+        pcall(function()
+            if action == "disable" then
+                obj.Enabled = false
+            elseif action == "hide" then
+                obj.Visible = false
+            elseif action == "mute" then
+                obj.Volume = 0
+                obj.Playing = false
+            end
+        end)
+    end)
+end
 
 local function hookTargetedFolders()
+    if not (collectiblesFolderRef and collectiblesFolderRef.Parent) then
+        collectiblesFolderRef = workspace:FindFirstChild("Collectibles")
+    end
+
+    local function hookActiveCamera()
+        if not CONFIG.BEESMAS_ANTI_LAG then return end
+        pcall(function()
+            local cam = workspace.CurrentCamera
+            if cam and cam ~= hookedCameraRef then
+                hookedCameraRef = cam
+                for _, d in ipairs(cam:GetDescendants()) do
+                    killDynamicBeesmasVfx(d)
+                end
+                cam.DescendantAdded:Connect(killDynamicBeesmasVfx)
+            end
+        end)
+    end
+
+    if CONFIG.BEESMAS_ANTI_LAG then
+        if not beesmasLiveHooked then
+            beesmasLiveHooked = true
+            pcall(function()
+                workspace.DescendantAdded:Connect(killDynamicBeesmasVfx)
+            end)
+            pcall(function()
+                workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(hookActiveCamera)
+            end)
+        end
+        hookActiveCamera()
+    end
     local pFolder = workspace:FindFirstChild("Particles")
     if pFolder and not particlesHooked then
         particlesHooked = true
@@ -2414,7 +2558,8 @@ end
 
 local function performSafePhysicsNudge()
     -- Legit non-tween unstick: briefly raise FPS to 45 for clean Roblox jump physics, hop & sidestep
-    setStatus("A5.7: NUDGE", Color3.fromRGB(38, 102, 138))
+    isNudging = true
+    setStatus("A5.9: NUDGE", Color3.fromRGB(38, 102, 138))
     applyFPS(45)
     pcall(function()
         local char = LocalPlayer.Character
@@ -2441,6 +2586,7 @@ local function performSafePhysicsNudge()
         end
     end)
     task.wait(2)
+    isNudging = false
     if not isReconnecting and fpsLockedTo15 then
         applyFPS(CONFIG.FPS_CAP)
         refreshSteadyPill()
@@ -2449,7 +2595,7 @@ end
 
 local function performSafeHiveReset()
     -- Standard Roblox Character Reset (same as R -> Enter in BSS): respawns cleanly at hive with ZERO rejoin!
-    setStatus("A5.7: UNSTUCK", Color3.fromRGB(165, 92, 20))
+    setStatus("A5.9: UNSTUCK", Color3.fromRGB(165, 92, 20))
     pcall(function()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2482,7 +2628,7 @@ task.spawn(function()
         end
         if isReconnecting then return end
         if not farmConfirmed then
-            setStatus("A5.7: NO FARM!", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.9: NO FARM!", Color3.fromRGB(160, 75, 20))
             triggerReconnect("First-farm timeout", "RJ:NOFARM")
             return
         end
@@ -2510,7 +2656,7 @@ task.spawn(function()
             hookTargetedFolders()
 
             if maxSessionSec > 0 and (os.clock() - sessionStart) >= maxSessionSec then
-                triggerReconnect("Scheduled 4h memory-flush rejoin", "RJ:4H")
+                triggerReconnect("Scheduled memory-flush rejoin", "RJ:FLUSH")
                 return
             end
 
@@ -2520,10 +2666,16 @@ task.spawn(function()
                 if fpsLockedTo15 and not isReconnecting then
                     refreshSteadyPill()
                 end
+                if CONFIG.BEESMAS_ANTI_LAG then
+                    pcall(function()
+                        Lighting.GlobalShadows = false
+                        Lighting.FogEnd = 9e9
+                    end)
+                end
                 if CONFIG.MAX_RAM_MB > 0 then
                     if memMb >= CONFIG.MAX_RAM_MB then
                         highRamStrikes = highRamStrikes + 1
-                        if highRamStrikes >= 2 then
+                        if highRamStrikes >= 3 then
                             triggerReconnect("RAM ceiling reached: " .. tostring(lastMemMb) .. "MB", "RJ:RAM")
                             return
                         end
