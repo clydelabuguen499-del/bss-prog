@@ -1,22 +1,23 @@
 -- ==========================================
--- ATLAS MAX-STABILITY v5.9 (FINAL AUDITED BEESMAS ANTI-LAG EDITION)
--- FINAL AUDIT FIXES IN v5.9:
---   + Raised MAX_RAM_MB to 2350 (3 strikes / 90s) so Beesmas ~1800-1950MB never false-rejoins (prevents RJ:RAM loop)
---   + Fixed RC+ ground-truth conflict: when live UI is visible & unchecked, memory cache can no longer falsely report RC+
---   + Added dynamic CurrentCamera re-hook (keeps killing camera-attached Beesmas snow even if camera resets/recreates)
---   + Added isNudging guard so 30s FPS-lock loop never cancels 45fps Anti-Stuck Nudge mid-jump
---   + Switched [3D]/[2D] button to .Activated (reliable on Android touch + cloud mouse) & auto-restores 3D on reconnect
---   + Keeps ALL v5.8 features (Live Beesmas VFX/Snowstorm killer, 1-Tap [3D]/[2D] GPU saver, Instant RC+ cache + 20s watcher,
---     Jump Shortcuts kept ON, Smart Anti-Stuck Rescue 45s nudge / 105s hive reset, Safe 1-Hop Small Server, CoreGui Chat hide)
+-- ATLAS MAX-STABILITY v5.10 (BEESMAS SESSION-LOCK IMMUNITY EDITION)
+-- FIXES IN v5.10 ("This file is still saving on the previous server" LOOP FIX):
+--   + AUTO_SMALL_SERVER = false by default (stops voluntary 10-30s boot hops that trigger Beesmas save-file locks!)
+--   + Full Session-Lock detection ("still saving", "previous server", "this file", "few minutes", "session lock")
+--   + Anti-race check inside triggerReconnect: inspects live ErrorPrompt + GuiService text before picking delay (never rejoins in 12s!)
+--   + Escalating per-account Session-Lock backoff (120s -> 180s -> 240s, persisted & auto-cleared once farming)
+--   + Live 1s countdown on Status Pill rendered via gethui()/CoreGui (DisplayOrder 999999) so LOCK timer shows ON TOP of Disconnected screen!
+--   + Raised Teleport in-flight wait (15s -> 35s) to prevent overlapping double-teleport Session Locks on slow Android/Redfinger loads
+--   + Per-UserId state files (LAST_REJOIN, HOP_TS, LOCK_STREAK) + keeps ALL v5.9 Beesmas Anti-Lag, [3D]/[2D], RC+, & Anti-Stuck features
 -- ==========================================
 local CONFIG = {
     PLACE_ID            = 1537690962,
-    AUTO_SMALL_SERVER   = true,  -- ON: hops once if > MAX_PLAYERS, then 180s cooldown stops loops
-    MAX_PLAYERS         = 3,     -- Stay if <= 3 players total
-    HOP_COOLDOWN_SEC    = 180,   -- Min seconds between server hops (prevents chain-hops & Session Locked)
+    AUTO_SMALL_SERVER   = false, -- OFF during Beesmas: stops boot hops that cause "still saving on previous server" kicks
+    MAX_PLAYERS         = 3,     -- Stay if <= 3 players total (used only if AUTO_SMALL_SERVER = true)
+    HOP_COOLDOWN_SEC    = 600,   -- Min seconds between server hops if enabled (10m prevents chain-hops & Session Locked)
     AUTO_RECONNECT      = true,  -- Auto-rejoin ONLY on true disconnect/kick or true Home-only fail
-    RECONNECT_DELAY     = 12,    -- Base seconds before rejoin (+0-5s random)
-    SESSION_LOCK_DELAY  = 105,   -- Cooldown on BSS 'Session locked' so save file unlocks
+    RECONNECT_DELAY     = 18,    -- Base seconds before rejoin (+0-7s random)
+    SESSION_LOCK_DELAY  = 120,   -- Strike 1 cooldown on BSS 'still saving' / 'Session locked' (escalates 120s -> 180s -> 240s)
+    SESSION_LOCK_MAX    = 240,   -- Max escalating cooldown on repeated Beesmas save-file locks
     BOOT_FPS_CAP        = 60,    -- Full speed during Atlas 15s catalogue/config boot
     FPS_CAP             = 12,    -- Beesmas-tuned 12 FPS after Atlas settles (saves ~20% GPU/CPU per clone)
     SETTLE_BEFORE_15FPS = 12,    -- Seconds at 60 FPS after Atlas opens so config/hive claim finish
@@ -41,7 +42,7 @@ local CONFIG = {
 
     -- Official Safe 1.0 Loader & Gentle Watchdogs (No False Rejoins)
     ATLAS_URL           = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
-    CACHE_FILE          = "atlas_cache_v59.lua",
+    CACHE_FILE          = "atlas_cache_v510.lua",
     CANNON_DEBUG_FILE   = "atlas_cannon_debug.txt",
     LAST_REJOIN_FILE    = "atlas_last_rejoin.txt",
     HOP_TS_FILE         = "atlas_last_hop_ts.txt",
@@ -56,18 +57,24 @@ local CONFIG = {
 local bootStart = os.clock()
 
 local _earlyGui = game:GetService("GuiService")
-local _loadDeadline = os.clock() + 25
+local _loadDeadline = os.clock() + 20
 while not game:IsLoaded() and os.clock() < _loadDeadline do
     local okErr, errMsg = pcall(function() return _earlyGui:GetErrorMessage() end)
     if okErr and type(errMsg) == "string" and errMsg ~= "" then break end
+    local okCg, cg0 = pcall(function() return game:GetService("CoreGui") end)
+    if okCg and cg0 then
+        local pg0 = cg0:FindFirstChild("RobloxPromptGui")
+        local ov0 = pg0 and pg0:FindFirstChild("promptOverlay")
+        if ov0 and ov0:FindFirstChild("ErrorPrompt", true) then break end
+    end
     task.wait(0.5)
 end
 -- Keep alive if PlaceId == 0 (kicked during blue loading screen) so Phase 0 auto-rejoins
 if game.PlaceId ~= 0 and game.PlaceId ~= CONFIG.PLACE_ID then return end
 
 local env = (getgenv and getgenv()) or _G
-if env.ATLAS_MAX_V59 then return end
-env.ATLAS_MAX_V59 = true
+if env.ATLAS_MAX_V510 then return end
+env.ATLAS_MAX_V510 = true
 env.ATLAS_BOOT_READY = false
 
 -- Wipe stale cache files from older versions
@@ -78,7 +85,7 @@ if delfile and isfile then
         "atlas_cache_v45.lua", "atlas_cache_v46.lua",
         "atlas_cache_v47.lua", "atlas_cache_v48.lua",
         "atlas_cache_v49.lua", "atlas_cache_v50.lua",
-        "atlas_cache_v51.lua", "atlas_cache_v52.lua", "atlas_cache_v53.lua", "atlas_cache_v54.lua", "atlas_cache_v55.lua", "atlas_cache_v56.lua", "atlas_cache_v57.lua", "atlas_cache_v58.lua",
+        "atlas_cache_v51.lua", "atlas_cache_v52.lua", "atlas_cache_v53.lua", "atlas_cache_v54.lua", "atlas_cache_v55.lua", "atlas_cache_v56.lua", "atlas_cache_v57.lua", "atlas_cache_v58.lua", "atlas_cache_v59.lua",
     }) do
         pcall(function()
             if isfile(oldFile) then delfile(oldFile) end
@@ -103,12 +110,18 @@ while not LocalPlayer do
     LocalPlayer = Players.LocalPlayer
 end
 
+local UID_STR = tostring(tonumber(LocalPlayer.UserId) or 0)
+local PER_UID_REJOIN_FILE = "atlas_last_rejoin_" .. UID_STR .. ".txt"
+local PER_UID_HOP_FILE    = "atlas_last_hop_" .. UID_STR .. ".txt"
+local PER_UID_LOCK_FILE   = "atlas_lock_streak_" .. UID_STR .. ".txt"
+
 -- Read & clear previous rejoin reason (ignores stale logs older than 10 minutes)
 local prevRejoinTag = "NONE"
 if isfile and readfile then
     pcall(function()
-        if isfile(CONFIG.LAST_REJOIN_FILE) then
-            local raw = readfile(CONFIG.LAST_REJOIN_FILE)
+        local fPath = isfile(PER_UID_REJOIN_FILE) and PER_UID_REJOIN_FILE or CONFIG.LAST_REJOIN_FILE
+        if isfile(fPath) then
+            local raw = readfile(fPath)
             if type(raw) == "string" and raw ~= "" then
                 local tag = raw:match("^([^\n\r|]+)")
                 local savedTs = tonumber(raw:match("|(%d+)%s*$")) or 0
@@ -118,7 +131,7 @@ if isfile and readfile then
                 end
             end
             if delfile then
-                pcall(delfile, CONFIG.LAST_REJOIN_FILE)
+                pcall(delfile, fPath)
             end
         end
     end)
@@ -126,7 +139,35 @@ end
 
 local function logRejoinReason(tag, reason)
     if not writefile then return end
-    pcall(writefile, CONFIG.LAST_REJOIN_FILE, tostring(tag) .. "|" .. tostring(reason or "") .. "|" .. tostring(os.time()))
+    pcall(writefile, PER_UID_REJOIN_FILE, tostring(tag) .. "|" .. tostring(reason or "") .. "|" .. tostring(os.time()))
+end
+
+local function bumpSessionLockStreak()
+    local streak = 1
+    if isfile and readfile then
+        pcall(function()
+            if isfile(PER_UID_LOCK_FILE) then
+                local raw = readfile(PER_UID_LOCK_FILE)
+                local prevS = tonumber(tostring(raw):match("^(%d+)")) or 0
+                local prevT = tonumber(tostring(raw):match("|(%d+)%s*$")) or 0
+                if prevS > 0 and prevT > 0 and (os.time() - prevT) <= 900 then
+                    streak = math.min(4, prevS + 1)
+                end
+            end
+        end)
+    end
+    if writefile then
+        pcall(writefile, PER_UID_LOCK_FILE, tostring(streak) .. "|" .. tostring(os.time()))
+    end
+    return streak
+end
+
+local function clearSessionLockStreak()
+    if delfile and isfile then
+        pcall(function()
+            if isfile(PER_UID_LOCK_FILE) then delfile(PER_UID_LOCK_FILE) end
+        end)
+    end
 end
 
 -- Runtime State
@@ -147,7 +188,7 @@ local statusLabel        = nil
 local toggle3DBtn        = nil
 local is3DRenderEnabled  = true
 local isNudging          = false
-local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.9: P=" .. prevRejoinTag) or "A5.9: BOOT"
+local lastStatusText     = (prevRejoinTag ~= "NONE") and ("A5.10: P=" .. prevRejoinTag) or "A5.10: BOOT"
 local lastStatusColor    = (prevRejoinTag ~= "NONE") and Color3.fromRGB(115, 72, 24) or Color3.fromRGB(24, 28, 34)
 
 -- Deterministic 49-bot stagger derived from UserId
@@ -193,23 +234,38 @@ local function refreshSteadyPill()
     end
     local fpsTag = tostring(CONFIG.FPS_CAP or 12) .. "f"
     if lastMemMb then
-        setStatus("A5.9: " .. fpsTag .. " " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.10: " .. fpsTag .. " " .. tostring(lastMemMb) .. "M" .. rcTag, Color3.fromRGB(22, 92, 46))
     else
-        setStatus("A5.9: OK " .. fpsTag .. rcTag, Color3.fromRGB(22, 92, 46))
+        setStatus("A5.10: OK " .. fpsTag .. rcTag, Color3.fromRGB(22, 92, 46))
     end
 end
 
+local function getTopOverlayParent(fallbackPGui)
+    if gethui then
+        local okH, hui = pcall(gethui)
+        if okH and typeof(hui) == "Instance" then return hui end
+    end
+    local okC, cg = pcall(function() return game:GetService("CoreGui") end)
+    if okC and typeof(cg) == "Instance" then return cg end
+    return fallbackPGui
+end
+
 local function buildStatusPill(pGui)
-    if not pGui then return end
+    local parentObj = getTopOverlayParent(pGui)
+    if not parentObj then return end
     pcall(function()
-        local oldGui = pGui:FindFirstChild("AtlasV4Status")
+        local oldGui = parentObj:FindFirstChild("AtlasV4Status")
         if oldGui then oldGui:Destroy() end
+        if pGui and pGui ~= parentObj then
+            local oldP = pGui:FindFirstChild("AtlasV4Status")
+            if oldP then oldP:Destroy() end
+        end
 
         local gui = Instance.new("ScreenGui")
         gui.Name = "AtlasV4Status"
         gui.ResetOnSpawn = false
-        gui.DisplayOrder = 999
-        gui.Parent = pGui
+        gui.DisplayOrder = 999999
+        gui.Parent = parentObj
 
         local lbl = Instance.new("TextLabel")
         lbl.Name = "StatusPill"
@@ -256,9 +312,12 @@ local function buildStatusPill(pGui)
 end
 
 task.spawn(function()
-    local pGui = LocalPlayer:WaitForChild("PlayerGui", 30)
-    if pGui and not statusLabel then
-        buildStatusPill(pGui)
+    buildStatusPill(LocalPlayer:FindFirstChild("PlayerGui"))
+    if not statusLabel then
+        local pGui = LocalPlayer:WaitForChild("PlayerGui", 30)
+        if pGui and not statusLabel then
+            buildStatusPill(pGui)
+        end
     end
 end)
 
@@ -353,7 +412,52 @@ LocalPlayer.Idled:Connect(function()
     end)
 end)
 
--- Auto-Reconnect (ONLY triggers on verified real errors / kicks)
+local function extractPromptText(prompt)
+    local collected = {}
+    pcall(function()
+        for _, d in ipairs(prompt:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text ~= "" then
+                table.insert(collected, d.Text)
+            end
+        end
+    end)
+    return table.concat(collected, " ")
+end
+
+local function readAllLiveErrorText()
+    local parts = {}
+    pcall(function()
+        local gm = GuiService:GetErrorMessage()
+        if type(gm) == "string" and gm ~= "" then
+            table.insert(parts, gm)
+        end
+    end)
+    pcall(function()
+        local cg = game:GetService("CoreGui")
+        local pg = cg and cg:FindFirstChild("RobloxPromptGui")
+        local ov = pg and pg:FindFirstChild("promptOverlay")
+        if ov then
+            local ep = ov:FindFirstChild("ErrorPrompt", true) or ov
+            local pt = extractPromptText(ep)
+            if pt ~= "" then table.insert(parts, pt) end
+        end
+    end)
+    return table.concat(parts, " ")
+end
+
+local function isSessionLockMsg(msg)
+    local l = string.lower(tostring(msg or ""))
+    return string.find(l, "still saving", 1, true) ~= nil
+        or string.find(l, "previous server", 1, true) ~= nil
+        or string.find(l, "this file", 1, true) ~= nil
+        or string.find(l, "saving on", 1, true) ~= nil
+        or string.find(l, "session lock", 1, true) ~= nil
+        or string.find(l, "player file", 1, true) ~= nil
+        or string.find(l, "few minutes", 1, true) ~= nil
+        or string.find(l, "rejoin in", 1, true) ~= nil
+end
+
+-- Auto-Reconnect (ONLY triggers on verified real errors / kicks; anti-race Session-Lock detection + escalating backoff!)
 local function triggerReconnect(reason, shortTag)
     if not CONFIG.AUTO_RECONNECT or isReconnecting then return end
     isReconnecting = true
@@ -362,36 +466,64 @@ local function triggerReconnect(reason, shortTag)
         set3DRendering(true)
     end
     local tag = shortTag or "REJOIN"
-    logRejoinReason(tag, reason)
-    setStatus("A5.9: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
+    setStatus("A5.10: " .. tostring(tag), Color3.fromRGB(130, 35, 35))
 
     task.spawn(function()
-        local lowerMsg = string.lower(tostring(reason or ""))
-        if string.find(lowerMsg, "session lock", 1, true)
-            or string.find(lowerMsg, "player file", 1, true)
-            or string.find(lowerMsg, "few minutes", 1, true) then
-            local lockWait = (CONFIG.SESSION_LOCK_DELAY or 105) + math.random(0, 15)
-            setStatus("A5.9: LOCK " .. tostring(lockWait) .. "s", Color3.fromRGB(145, 70, 20))
-            task.wait(lockWait)
+        -- Wait 0.8s so ErrorPrompt finishes populating, then merge reason + live prompt text (fixes short-string race!)
+        task.wait(0.8)
+        local fullMsg = tostring(reason or "") .. " " .. readAllLiveErrorText()
+        local lowerMsg = string.lower(fullMsg)
+        local didLongCooldown = false
+
+        if isSessionLockMsg(fullMsg) then
+            didLongCooldown = true
+            local streak = bumpSessionLockStreak()
+            local baseWait = (CONFIG.SESSION_LOCK_DELAY or 120) + ((streak - 1) * 60)
+            local maxWait = CONFIG.SESSION_LOCK_MAX or 240
+            local lockWait = math.min(maxWait, baseWait) + math.random(0, 20)
+            logRejoinReason("RJ:LOCK" .. tostring(streak), fullMsg:sub(1, 140))
+            for rem = lockWait, 1, -1 do
+                if not isReconnecting then return end
+                setStatus("A5.10: LOCK" .. tostring(streak) .. " " .. tostring(rem) .. "s", Color3.fromRGB(145, 70, 20))
+                task.wait(1)
+            end
         elseif string.find(lowerMsg, "273", 1, true) or string.find(lowerMsg, "same account", 1, true) then
-            task.wait(25)
+            didLongCooldown = true
+            logRejoinReason("RJ:273", fullMsg:sub(1, 140))
+            for rem = 45, 1, -1 do
+                if not isReconnecting then return end
+                setStatus("A5.10: 273 " .. tostring(rem) .. "s", Color3.fromRGB(145, 70, 20))
+                task.wait(1)
+            end
+        else
+            logRejoinReason(tag, fullMsg:sub(1, 140))
         end
 
+        local firstTry = true
         while isReconnecting do
-            local waitTime = CONFIG.RECONNECT_DELAY + math.random(0, 5)
-            if lastTeleportResult == Enum.TeleportResult.Flooded then
-                waitTime = waitTime + 15
+            if not (firstTry and didLongCooldown) then
+                local waitTime = CONFIG.RECONNECT_DELAY + math.random(0, 7)
+                if lastTeleportResult == Enum.TeleportResult.Flooded then
+                    waitTime = waitTime + 25
+                end
+                for rem = waitTime, 1, -1 do
+                    if not isReconnecting then return end
+                    setStatus("A5.10: " .. tostring(tag) .. " " .. tostring(rem) .. "s", Color3.fromRGB(130, 35, 35))
+                    task.wait(1)
+                end
             end
-            task.wait(waitTime)
+            firstTry = false
 
             reconnectFailed = false
             lastTeleportResult = nil
+            setStatus("A5.10: JOINING...", Color3.fromRGB(115, 52, 22))
 
             pcall(function()
                 TeleportService:Teleport(CONFIG.PLACE_ID, LocalPlayer)
             end)
 
-            for _ = 1, 15 do
+            -- Wait 35s for slow mobile/Redfinger teleport completion (prevents double-teleport Session Locks!)
+            for _ = 1, 35 do
                 task.wait(1)
                 if reconnectFailed then break end
             end
@@ -413,18 +545,6 @@ TeleportService.TeleportInitFailed:Connect(function(player, teleportResult)
     end
 end)
 
-local function extractPromptText(prompt)
-    local collected = {}
-    pcall(function()
-        for _, d in ipairs(prompt:GetDescendants()) do
-            if d:IsA("TextLabel") and d.Text ~= "" then
-                table.insert(collected, d.Text)
-            end
-        end
-    end)
-    return table.concat(collected, " ")
-end
-
 local function isRealDisconnectError(msg)
     local l = string.lower(tostring(msg or ""))
 
@@ -441,10 +561,9 @@ local function isRealDisconnectError(msg)
         or string.find(l, "774", 1, true)
         or string.find(l, "775", 1, true)
 
-    local isTrueKick = string.find(l, "disconnected", 1, true)
+    local isTrueKick = isSessionLockMsg(msg)
+        or string.find(l, "disconnected", 1, true)
         or string.find(l, "kicked", 1, true)
-        or string.find(l, "session lock", 1, true)
-        or string.find(l, "player file", 1, true)
         or string.find(l, "same account", 1, true)
         or string.find(l, "internet", 1, true)
         or string.find(l, "connection", 1, true)
@@ -485,12 +604,12 @@ if CONFIG.AUTO_RECONNECT then
     pcall(function()
         GuiService.ErrorMessageChanged:Connect(function(msg)
             if type(msg) == "string" and msg ~= "" and isRealDisconnectError(msg) then
-                triggerReconnect(msg, "RJ:ERR")
+                triggerReconnect(msg, isSessionLockMsg(msg) and "RJ:LOCK" or "RJ:ERR")
             end
         end)
         local existingErr = GuiService:GetErrorMessage()
         if type(existingErr) == "string" and existingErr ~= "" and isRealDisconnectError(existingErr) then
-            triggerReconnect(existingErr, "RJ:ERR")
+            triggerReconnect(existingErr, isSessionLockMsg(existingErr) and "RJ:LOCK" or "RJ:ERR")
         end
     end)
 
@@ -502,26 +621,28 @@ if CONFIG.AUTO_RECONNECT then
         local overlay = promptGui and promptGui:WaitForChild("promptOverlay", 15)
         if not overlay then return end
 
-        local function handleOverlayChild(child)
-            if child.Name == "ErrorPrompt" then
+        local function handlePromptNode(child)
+            if not child then return end
+            local ep = (child.Name == "ErrorPrompt") and child or child:FindFirstChild("ErrorPrompt", true)
+            if ep then
                 task.wait(0.6)
-                if not child.Parent then return end
+                if not ep.Parent then return end
                 local isVis = true
                 pcall(function()
                     if promptGui:IsA("ScreenGui") and not promptGui.Enabled then isVis = false end
                     if overlay:IsA("GuiObject") and not overlay.Visible then isVis = false end
-                    if child:IsA("GuiObject") and not child.Visible then isVis = false end
+                    if ep:IsA("GuiObject") and not ep.Visible then isVis = false end
                 end)
-                local txt = extractPromptText(child)
+                local txt = extractPromptText(ep)
                 if isVis and isRealDisconnectError(txt) then
-                    triggerReconnect(txt, "RJ:ERR")
+                    triggerReconnect(txt, isSessionLockMsg(txt) and "RJ:LOCK" or "RJ:ERR")
                 end
             end
         end
 
-        local existing = overlay:FindFirstChild("ErrorPrompt")
-        if existing then handleOverlayChild(existing) end
-        overlay.ChildAdded:Connect(handleOverlayChild)
+        local existing = overlay:FindFirstChild("ErrorPrompt", true)
+        if existing then handlePromptNode(existing) end
+        overlay.ChildAdded:Connect(handlePromptNode)
     end)
 end
 
@@ -587,9 +708,11 @@ end)
 local function isHopOnCooldown()
     if not (CONFIG.HOP_COOLDOWN_SEC and CONFIG.HOP_COOLDOWN_SEC > 0) then return false end
     if not (isfile and readfile) then return false end
-    local okEx, exists = pcall(isfile, CONFIG.HOP_TS_FILE)
+    local okPer, perEx = pcall(isfile, PER_UID_HOP_FILE)
+    local fHop = (okPer and perEx) and PER_UID_HOP_FILE or CONFIG.HOP_TS_FILE
+    local okEx, exists = pcall(isfile, fHop)
     if not okEx or not exists then return false end
-    local okRd, rawTs = pcall(readfile, CONFIG.HOP_TS_FILE)
+    local okRd, rawTs = pcall(readfile, fHop)
     local ts = okRd and tonumber(rawTs) or 0
     if ts > 0 and (os.time() - ts) < CONFIG.HOP_COOLDOWN_SEC then
         return true
@@ -599,19 +722,24 @@ end
 
 local function markHopTimestamp()
     if not writefile then return end
-    pcall(writefile, CONFIG.HOP_TS_FILE, tostring(os.time()))
+    pcall(writefile, PER_UID_HOP_FILE, tostring(os.time()))
 end
 
 local function clearLastRejoinFile()
     if delfile and isfile then
         pcall(function()
-            if isfile(CONFIG.LAST_REJOIN_FILE) then delfile(CONFIG.LAST_REJOIN_FILE) end
+            if isfile(PER_UID_REJOIN_FILE) then delfile(PER_UID_REJOIN_FILE) end
         end)
     end
 end
 
 local function hopIfCrowded()
     if not CONFIG.AUTO_SMALL_SERVER or isReconnecting then return end
+
+    -- Never hop right after a Session-Lock or error rejoin (prevents re-triggering "still saving"!)
+    if prevRejoinTag ~= "NONE" then
+        return
+    end
 
     -- Anti-loop guard: if we just hopped recently, stay in this server & farm!
     if isHopOnCooldown() then
@@ -626,7 +754,7 @@ local function hopIfCrowded()
 
     -- Server is crowded -> wait full hopDelay + CoreStats load so BSS save file won't Session-Lock
     if prevRejoinTag == "NONE" then
-        setStatus("A5.9: HOP WAIT")
+        setStatus("A5.10: HOP WAIT")
     end
     local extraWait = math.max(8, hopDelay - 2)
     task.wait(extraWait)
@@ -641,7 +769,7 @@ local function hopIfCrowded()
         return
     end
 
-    setStatus("A5.9: HOPPING")
+    setStatus("A5.10: HOPPING")
     local url = "https://games.roblox.com/v1/games/"
         .. tostring(CONFIG.PLACE_ID)
         .. "/servers/Public?sortOrder=Asc&limit=100"
@@ -727,7 +855,7 @@ local gateDeadline = os.clock() + CONFIG.BOOT_TIMEOUT
 local playerGui, coreStats, rootPart = nil, nil, nil
 
 if prevRejoinTag == "NONE" then
-    setStatus("A5.9: SYNC")
+    setStatus("A5.10: SYNC")
 end
 while os.clock() < gateDeadline do
     if isReconnecting then return end
@@ -2009,7 +2137,7 @@ local function ensureRedCannonEnabled()
             if fpsLockedTo15 then
                 refreshSteadyPill()
             elseif isBootFlash then
-                setStatus("A5.9: CANNON ON", Color3.fromRGB(22, 110, 68))
+                setStatus("A5.10: CANNON ON", Color3.fromRGB(22, 110, 68))
             end
         end
 
@@ -2102,7 +2230,7 @@ patchAtlasWorkspaceConfigs()
 local remaining = netDelay - (os.clock() - bootStart)
 if remaining > 0 then
     if prevRejoinTag == "NONE" then
-        setStatus("A5.9: WAIT " .. tostring(math.ceil(remaining)) .. "s")
+        setStatus("A5.10: WAIT " .. tostring(math.ceil(remaining)) .. "s")
     end
     task.wait(remaining)
 end
@@ -2122,7 +2250,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             atlasLoaded = true
             break
         elseif preState == "home_only" then
-            setStatus("A5.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.10: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas partial load: Home tab only (missing Farming/Combat)", "RJ:HOME")
             return
         end
@@ -2131,7 +2259,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
     local chunk = nil
     local usedCacheThisTry = false
 
-    setStatus("A5.9: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
+    setStatus("A5.10: LOAD " .. tostring(attempt) .. "/" .. tostring(CONFIG.MAX_LOAD_ATTEMPTS))
     local okNet, source = httpGetWithTimeout(CONFIG.ATLAS_URL, 15)
     if okNet then
         chunk = validateLua(source)
@@ -2146,7 +2274,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             chunk = validateLua(fallbackSrc)
             if chunk then
                 usedCacheThisTry = true
-                setStatus("A5.9: CACHE " .. tostring(attempt))
+                setStatus("A5.10: CACHE " .. tostring(attempt))
             end
         end
     end
@@ -2173,7 +2301,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             elseif state == "home_only" and not sawShell then
                 sawShell = true
                 shellSeenAt = os.clock()
-                setStatus("A5.9: TABS WAIT", Color3.fromRGB(135, 95, 20))
+                setStatus("A5.10: TABS WAIT", Color3.fromRGB(135, 95, 20))
             end
         end
 
@@ -2181,7 +2309,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
             break
         elseif sawShell then
             if usedCacheThisTry then clearCache() end
-            setStatus("A5.9: HOME ONLY", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.10: HOME ONLY", Color3.fromRGB(160, 75, 20))
             triggerReconnect("Atlas stuck on Home-only after " .. tostring(CONFIG.SIDEBAR_WAIT_SEC) .. "s", "RJ:HOME")
             return
         elseif usedCacheThisTry then
@@ -2192,7 +2320,7 @@ for attempt = 1, CONFIG.MAX_LOAD_ATTEMPTS do
 
     if attempt < CONFIG.MAX_LOAD_ATTEMPTS then
         local waitGap = backoffSchedule[attempt] or 20
-        setStatus("A5.9: RETRY " .. tostring(waitGap) .. "s")
+        setStatus("A5.10: RETRY " .. tostring(waitGap) .. "s")
         task.wait(waitGap)
     end
 end
@@ -2204,8 +2332,9 @@ end
 
 -- Release LOADER_PROG.lua handshake & start Auto "Use Red Cannon" verifier
 env.ATLAS_BOOT_READY = true
+clearSessionLockStreak()
 ensureRedCannonEnabled()
-setStatus((prevRejoinTag ~= "NONE") and ("A5.9: P=" .. prevRejoinTag) or "A5.9: SETTLE", Color3.fromRGB(28, 86, 118))
+setStatus((prevRejoinTag ~= "NONE") and ("A5.10: P=" .. prevRejoinTag) or "A5.10: SETTLE", Color3.fromRGB(28, 86, 118))
 
 task.spawn(function()
     task.wait(CONFIG.SETTLE_BEFORE_15FPS)
@@ -2559,7 +2688,7 @@ end
 local function performSafePhysicsNudge()
     -- Legit non-tween unstick: briefly raise FPS to 45 for clean Roblox jump physics, hop & sidestep
     isNudging = true
-    setStatus("A5.9: NUDGE", Color3.fromRGB(38, 102, 138))
+    setStatus("A5.10: NUDGE", Color3.fromRGB(38, 102, 138))
     applyFPS(45)
     pcall(function()
         local char = LocalPlayer.Character
@@ -2595,7 +2724,7 @@ end
 
 local function performSafeHiveReset()
     -- Standard Roblox Character Reset (same as R -> Enter in BSS): respawns cleanly at hive with ZERO rejoin!
-    setStatus("A5.9: UNSTUCK", Color3.fromRGB(165, 92, 20))
+    setStatus("A5.10: UNSTUCK", Color3.fromRGB(165, 92, 20))
     pcall(function()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2628,7 +2757,7 @@ task.spawn(function()
         end
         if isReconnecting then return end
         if not farmConfirmed then
-            setStatus("A5.9: NO FARM!", Color3.fromRGB(160, 75, 20))
+            setStatus("A5.10: NO FARM!", Color3.fromRGB(160, 75, 20))
             triggerReconnect("First-farm timeout", "RJ:NOFARM")
             return
         end
