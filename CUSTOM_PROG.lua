@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v10.1 | Clean-Slate Low-CPU Progression Engine (Double-Checked)
+-- CUSTOM_PROG.lua v10.2 | Post-Convert Hive Gate + Full No-Group Ticket Codes
 -- Zero Movement | Zero File I/O | Zero Tickets | Synced via env.BSS_BUS
 -- Fixes in v10:
 --   + Strict Priority Equipment Honey Reserve (protects Diamond Mask 5B,
@@ -31,9 +31,9 @@ P.CFG = {
     BACKOFF_MAX_SEC          = 600,
     BOOT_STAGGER_MIN         = 3,
     BOOT_STAGGER_MAX         = 7,
-    AUTO_REDEEM_HONEY_CODES  = true,  -- ONLY 5 clean no-group starter Honey codes (<15B bots)
-    AUTO_REDEEM_TICKET_CODES = false, -- Optional: 6 evergreen no-group 5-Ticket codes
-    PROMO_CODE_DELAY         = 2.8,   -- Safe server debounce spacing
+    AUTO_REDEEM_HONEY_CODES  = true,  -- 4 verified no-group starter Honey codes (<15B bots)
+    AUTO_REDEEM_TICKET_CODES = true,  -- 6 evergreen no-group Ticket codes + 3 no-group mat codes
+    PROMO_CODE_DELAY         = 3.6,   -- Safe server debounce spacing (prevents dropped codes)
     BUY_STARTER_GEAR         = true,  -- Starts strictly at Magnet (0 blacklisted items, no Bubble Wand)
     BUY_SPRINKLERS           = true,  -- Side-track Basic -> Silver -> Golden -> Diamond
     AUTO_HIVE_SLOTS          = true,  -- Pure-remote Hive Slots (1-50) & Basic Egg fill
@@ -44,8 +44,8 @@ P.CFG = {
     AUTO_BLENDER             = true,  -- Phase-gated Blender with mandatory reserves
     FAST_TRACK_COCO          = true,  -- Prioritize Coco Set Blender mats when SpiritPetal == 0
     HIVE_PROXIMITY_STUDS     = 22,    -- Tight XZ distance at claimed Hive pad
-    HIVE_WINDOW_POLL         = 0.75,  -- Local-only proximity poll (0 remotes) when Hive work queued
-    HIVE_BURST_MAX           = 3,     -- Max rapid Egg/RJ actions per single Hive convert stop
+    HIVE_WINDOW_POLL         = 0.50,  -- Local-only proximity/pollen poll (0 remotes) when Hive work queued
+    HIVE_BURST_MAX           = 2,     -- Max rapid Egg/RJ actions per post-convert Hive stop (never delays next trip)
     SHOW_STATUS_HUD          = true,
 }
 
@@ -111,6 +111,10 @@ P.ST = {
     pendingHiveWork     = false,
     idleWakeHoney       = 0,
     lastHiveRef         = nil,
+    lastFilledBees      = 0,
+    lastPollen          = -1,
+    sawFullBag          = false,
+    pollenZeroAt        = 0,
     triedCodes          = {},
     honeyCodesDone      = false,
     ticketCodesDone     = false,
@@ -182,9 +186,12 @@ P.STARTER_GEAR = {
     { name = "Honey Dipper",   cat = "Collector", slot = "Collector", cost = 1500000, minBees = 15 },
 }
 
--- Clean, verified NO-GROUP evergreen codes ONLY (zero expired or BSS-Club codes!)
-P.PROMO_HONEY_CODES  = { "Buzz", "Nectar", "Wax", "Wink", "Sure" }
-P.PROMO_TICKET_CODES = { "38217", "Bopmaster", "Cog", "Connoisseur", "Crawlers", "Roof" }
+-- Verified NO-GROUP evergreen codes ONLY (zero expired or BSS-Club group-join codes!)
+P.PROMO_HONEY_CODES  = { "Buzz", "Nectar", "Wax", "Wink" }
+P.PROMO_TICKET_CODES = {
+    "38217", "Bopmaster", "Cog", "Connoisseur", "Crawlers", "Roof",
+    "SecretProfileCode", "BeesBuzz123", "GumdropsForScience",
+}
 
 -- 5-Phase Main Gear Ladder (Exact Live BSS Recipes)
 P.GEAR_LADDER = {
@@ -419,6 +426,49 @@ function P.getHoney(stats)
     local hObj = cs and cs:FindFirstChild("Honey")
     if hObj and type(hObj.Value) == "number" then return hObj.Value end
     return (type(stats) == "table" and tonumber(stats.Honey)) or 0
+end
+
+function P.getPollenAndCap()
+    local cs = LP:FindFirstChild("CoreStats")
+    if not cs then return 0, 200 end
+    local pObj = cs:FindFirstChild("Pollen")
+    local cObj = cs:FindFirstChild("Capacity")
+    local pol = (pObj and tonumber(pObj.Value)) or 0
+    local cap = (cObj and tonumber(cObj.Value)) or 200
+    if cap <= 0 then cap = 200 end
+    return pol, cap
+end
+
+-- Tracks farm -> full bag -> convert -> empty bag locally (0 remotes!)
+-- Prevents ConstructHiveCellFromEgg from EVER interrupting BSS Make Honey conversion!
+function P.updatePollenTracker()
+    local pol, cap = P.getPollenAndCap()
+    local now = os.clock()
+    if pol >= math.max(50, cap * 0.75) then
+        P.ST.sawFullBag = true
+    elseif P.ST.lastPollen > 0 and pol < P.ST.lastPollen then
+        -- Pollen actively decreased -> bot was converting at Hive
+        P.ST.sawFullBag = true
+    end
+    if pol <= 1 then
+        if P.ST.pollenZeroAt == 0 then P.ST.pollenZeroAt = now end
+    else
+        P.ST.pollenZeroAt = 0
+    end
+    P.ST.lastPollen = pol
+    return pol, cap
+end
+
+-- Safe Hive Window Rule:
+--   * 0 bees: allow hatching 1st bee immediately so bot can farm & convert.
+--   * >=1 bee: NEVER call ConstructHiveCellFromEgg while Pollen > 1 (full/converting)!
+--     Wait until bot has filled bag & converted completely to 0 Pollen (+0.5s settle).
+function P.isSafeHiveWindow(filledBees)
+    local pol = P.updatePollenTracker()
+    if (tonumber(filledBees) or 0) <= 0 then return true end
+    if pol > 1 then return false end
+    if not P.ST.sawFullBag then return false end
+    return P.ST.pollenZeroAt > 0 and (os.clock() - P.ST.pollenZeroAt) >= 0.5
 end
 
 function P.getItemCount(eggs, name)
@@ -1080,6 +1130,8 @@ function P.useHiveItem(hatchEvent, statsEvent, hiveInfo, cell, itemType, qty, ve
     if BUS.isReconnecting or not (hatchEvent and cell) or P.isBackedOff(failKey) then return false end
     if not inBurst and not P.actionReady() then return false end
     if not P.isNearHive(hiveInfo) then return false end
+    local curBees = (type(hiveInfo) == "table" and tonumber(hiveInfo.filledBees)) or P.ST.lastFilledBees or 0
+    if not P.isSafeHiveWindow(curBees) then return false end
 
     local function tooFar(res)
         if type(res) ~= "string" then return false end
@@ -1565,6 +1617,19 @@ function P.isCodeRedeemed(stats, code)
     return false
 end
 
+function P.firePromoCodeSafe(promoEvent, code)
+    local ok, res = pcall(P.callRemote, promoEvent, code)
+    P.ST.lastPromoAt = os.clock()
+    if ok and type(res) == "string" then
+        local lr = res:lower()
+        if lr:find("wait", 1, true) or lr:find("cooldown", 1, true) or lr:find("slow", 1, true) then
+            task.wait(4.0)
+            pcall(P.callRemote, promoEvent, code)
+            P.ST.lastPromoAt = os.clock()
+        end
+    end
+end
+
 function P.redeemStarterHoneyCodes(promoEvent, statsEvent, stats)
     if not (P.CFG.AUTO_REDEEM_HONEY_CODES and promoEvent) or P.ST.honeyCodesDone or BUS.isReconnecting then return end
     local pending = {}
@@ -1573,29 +1638,29 @@ function P.redeemStarterHoneyCodes(promoEvent, statsEvent, stats)
     end
     if #pending == 0 then P.ST.honeyCodesDone = true; return end
 
-    local startH = P.getHoney(stats)
     for i, code in ipairs(pending) do
         if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN or BUS.isReconnecting then return end
         P.setHUD("Code " .. code .. " (" .. i .. "/" .. #pending .. ")", true)
-        pcall(P.callRemote, promoEvent, code)
+        P.firePromoCodeSafe(promoEvent, code)
         P.ST.triedCodes[P.normStr(code)] = true
-        P.ST.lastPromoAt = os.clock()
         task.wait(P.CFG.PROMO_CODE_DELAY)
     end
 
-    -- Retry once ONLY if starter Honey did not rise (catches initial server debounce on brand-new accounts)
-    if (P.getHoney(nil) - startH) < 2000 and startH < 50000 and not BUS.isReconnecting then
-        task.wait(3.0)
+    -- Verify via server stats and retry any starter Honey code that debounce dropped (max 1 retry!)
+    if not BUS.isReconnecting then
+        task.wait(1.5)
         local okR, fresh = pcall(function() return statsEvent:InvokeServer() end)
-        local stR = (okR and type(fresh) == "table") and fresh or stats
-        for _, code in ipairs(pending) do
-            if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN or BUS.isReconnecting then return end
-            P.ST.triedCodes[P.normStr(code)] = nil
-            if not P.isCodeRedeemed(stR, code) then
-                pcall(P.callRemote, promoEvent, code)
-                P.ST.triedCodes[P.normStr(code)] = true
-                P.ST.lastPromoAt = os.clock()
-                task.wait(P.CFG.PROMO_CODE_DELAY)
+        if okR and type(fresh) == "table" then
+            for _, code in ipairs(pending) do
+                if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN or BUS.isReconnecting then return end
+                local key = P.normStr(code)
+                P.ST.triedCodes[key] = nil
+                if not P.isCodeRedeemed(fresh, code) then
+                    P.setHUD("Retry code " .. code, true)
+                    P.firePromoCodeSafe(promoEvent, code)
+                    P.ST.triedCodes[key] = true
+                    task.wait(P.CFG.PROMO_CODE_DELAY)
+                end
             end
         end
     end
@@ -1607,10 +1672,9 @@ function P.redeemNextTicketCode(promoEvent, stats)
     if (os.clock() - P.ST.lastPromoAt) < P.CFG.PROMO_CODE_DELAY then return false end
     for _, code in ipairs(P.PROMO_TICKET_CODES) do
         if not P.isCodeRedeemed(stats, code) then
-            P.setHUD("Ticket code " .. code, true)
-            pcall(P.callRemote, promoEvent, code)
+            P.setHUD("Code: " .. code, true)
+            P.firePromoCodeSafe(promoEvent, code)
             P.ST.triedCodes[P.normStr(code)] = true
-            P.ST.lastPromoAt = os.clock()
             return true
         end
     end
@@ -1677,6 +1741,8 @@ task.spawn(function()
                 local honey      = P.getHoney(stats)
                 local eggs       = stats.Eggs or {}
                 local filledBees = hiveInfo.filledBees
+                P.ST.lastFilledBees = filledBees
+                local safeHiveWin = P.isSafeHiveWindow(filledBees)
 
                 local buyStep, honeyLockStep, diamondEggStall, reservedHoney, activeLabel = P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local honeyLocked = (honeyLockStep ~= nil)
@@ -1717,14 +1783,18 @@ task.spawn(function()
                 local rsvTag = (reservedHoney > 0 and not honeyLocked) and (" | RSV:" .. P.fmtNum(reservedHoney)) or ""
                 local vicTag = vicNeeds12 and (" | Vic:" .. hiveInfo.viciousLevel .. "/12") or ""
                 local hTag = ""
-                if not nearHive and P.ST.pendingHiveWork then
+                if P.ST.pendingHiveWork and (not nearHive or not safeHiveWin) then
                     local ds = (hiveDist < 9999) and ("(" .. math.floor(hiveDist) .. ")") or ""
-                    hTag = wantHatch and (" | Hive:Egg" .. ds) or (wantRJ and (" | Hive:RJ" .. ds) or (" | Hive:Feed" .. ds))
+                    if nearHive and not safeHiveWin then
+                        hTag = " | WaitConv"
+                    else
+                        hTag = wantHatch and (" | Hive:Egg" .. ds) or (wantRJ and (" | Hive:RJ" .. ds) or (" | Hive:Feed" .. ds))
+                    end
                 end
                 P.setHUD(filledBees .. "/" .. slotCap .. "B | " .. activeLabel .. rsvTag .. vicTag .. hTag .. bTag)
 
-                -- PRIORITY 0: Passive Hive-Window Burst (sets BUS.hiveBurstActive to shield from Anti-Stuck!)
-                if nearHive and P.ST.pendingHiveWork then
+                -- PRIORITY 0: Post-Convert Passive Hive Burst (ONLY runs when bag is empty after convert, or 0 bees!)
+                if nearHive and safeHiveWin and P.ST.pendingHiveWork then
                     BUS.hiveBurstActive = true
                     local burstDone, rjDone = 0, 0
                     local curBees, curEggs, curRJ = filledBees, ownedEggs, ownedRJ
@@ -1757,6 +1827,8 @@ task.spawn(function()
                     end)
                     BUS.hiveBurstActive = false
                     if okB and burstDone > 0 then
+                        -- Require a fresh farm+convert cycle before next burst so Atlas immediately leaves Hive to farm!
+                        P.ST.sawFullBag = false
                         P.ST.pendingHiveWork = (curEggs > 0 and curBees < slotCap and curBees < hiveInfo.totalSlots)
                             or (P.CFG.AUTO_RJ_BASIC_BEES and curRJ > rjReserve and (#hiveInfo.ungiftedBasicCells > rjDone))
                             or wantFeed
@@ -1790,10 +1862,12 @@ task.spawn(function()
                                 local eggCost = P.getBasicEggCost(stats, filledBees)
                                 if availHoney >= eggCost then
                                     if P.buyBasicEggRemote(itemEvent, statsEvent, ownedEggs, filledBees, eggCost) then
-                                        if P.isNearHive(hiveInfo) then
+                                        if P.isNearHive(hiveInfo) and P.isSafeHiveWindow(filledBees) then
                                             BUS.hiveBurstActive = true
                                             task.wait(0.45)
-                                            pcall(P.hatchBasicEgg, hatchEvent, statsEvent, hiveInfo, hiveInfo.emptyCell, filledBees, true)
+                                            if pcall(P.hatchBasicEgg, hatchEvent, statsEvent, hiveInfo, hiveInfo.emptyCell, filledBees, true) then
+                                                P.ST.sawFullBag = false
+                                            end
                                             BUS.hiveBurstActive = false
                                         end
                                         return
@@ -1839,7 +1913,7 @@ task.spawn(function()
                 -- PRIORITY 6: Phase-Gated Auto-Blender
                 if P.runBlender(blenderEvent, statsEvent, stats) then return end
 
-                -- PRIORITY 7: Optional Evergreen Ticket Codes (no group required, off by default)
+                -- PRIORITY 7: Evergreen No-Group Ticket & Material Codes (Connoisseur, 38217, Bopmaster, Cog, Crawlers, Roof, etc.)
                 if P.CFG.AUTO_REDEEM_TICKET_CODES and promoEvent then
                     P.redeemNextTicketCode(promoEvent, stats)
                 end
@@ -1855,16 +1929,24 @@ task.spawn(function()
                 local dl = os.clock() + P.CFG.CYCLE_INTERVAL
                 while env.BSS_CUSTOM_PROG_GEN == MY_GEN and not BUS.isReconnecting and os.clock() < dl do
                     task.wait(P.CFG.HIVE_WINDOW_POLL)
-                    if (os.clock() - P.ST.lastActionAt) >= 1.0 and P.isNearHive(P.ST.lastHiveRef) then break end
+                    -- Update local pollen tracker every 0.5s; wake the instant post-convert window opens at Hive!
+                    if P.isSafeHiveWindow(P.ST.lastFilledBees) and (os.clock() - P.ST.lastActionAt) >= 1.0 and P.isNearHive(P.ST.lastHiveRef) then
+                        break
+                    end
                 end
             elseif P.ST.idleWakeHoney > 0 and (os.clock() - P.ST.lastBlenderAt) < (P.CFG.BLENDER_INTERVAL - 10) then
                 local dl = os.clock() + P.CFG.IDLE_CYCLE_INTERVAL
                 while env.BSS_CUSTOM_PROG_GEN == MY_GEN and not BUS.isReconnecting and os.clock() < dl do
                     task.wait(1.5)
+                    P.updatePollenTracker()
                     if P.getHoney(nil) >= P.ST.idleWakeHoney then break end
                 end
             else
-                task.wait(P.CFG.CYCLE_INTERVAL)
+                local dl = os.clock() + P.CFG.CYCLE_INTERVAL
+                while env.BSS_CUSTOM_PROG_GEN == MY_GEN and not BUS.isReconnecting and os.clock() < dl do
+                    task.wait(2.5)
+                    P.updatePollenTracker()
+                end
             end
         end
     end
