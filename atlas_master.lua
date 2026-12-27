@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v6.2 | BSS 8-Instance Android Orchestrator & Guard (Double-Checked)
+-- atlas_master.lua v6.4 | Full Audit Pass (Async Map Strip + Clean Freeze/Bench Timers)
 -- PlaceId: 1537690962 | Zero-Override Contract via env.BSS_BUS
 -- Steady-state: 2 background threads | 15 FPS floor | 0 BSS remotes
 --====================================================================
@@ -46,6 +46,12 @@ M.CFG = {
     TP_COOLDOWN_SEC      = 35,
     FLUSH_BASE_SEC       = 10800,   -- 3 hours (+ per-UID stagger)
 
+    -- Silent-Atlas-Freeze Watchdog, Static Map Strip, Discord Webhook & 21-Day Bench Log
+    FREEZE_REJOIN_SEC    = 1080,    -- 18 min zero-activity rejoin (catches silent Atlas freezes)
+    STATIC_MAP_STRIP     = true,    -- One-time frame-sliced SmoothPlastic/Performance map pass
+    DISCORD_WEBHOOK      = "https://discord.com/api/webhooks/1586465504178995235/8xQcp8sfJu0GnUcjmKF9o79fG99BAg8RgADAsrtrw7CCc5l2G7U0a-z0ycmficHCgSvk", -- Alert-only Discord webhook
+    BENCH_LOG_SEC        = 21600,   -- Append 1 CSV benchmark row every 6h (0 = off)
+
     -- Pine Tree Forest Fallback Bounds (overridden dynamically from FlowerZones)
     PT_MIN_X             = -375,
     PT_MAX_X             = -280,
@@ -87,6 +93,8 @@ if BUS.isReconnecting == nil then BUS.isReconnecting = false end
 if BUS.hiveBurstActive == nil then BUS.hiveBurstActive = false end
 if BUS.isConverting == nil then BUS.isConverting = false end
 if BUS.honeyPerHr == nil then BUS.honeyPerHr = 0 end
+if BUS.progSummary == nil then BUS.progSummary = "" end
+if BUS.milestoneMsg == nil then BUS.milestoneMsg = nil end
 env.ATLAS_BOOT_READY = BUS.atlasReady
 
 -- Services
@@ -115,6 +123,15 @@ M.ST = {
     slot             = SLOT,
     rejoinFile       = "atlas_rejoin_" .. tostring(UID) .. ".txt",
     lockFile         = "atlas_lock_" .. tostring(UID) .. ".txt",
+    benchFile        = "atlas_bench_" .. tostring(UID) .. ".csv",
+    benchInitDone    = false,
+    lastBenchClock   = os.clock(),
+    lastActClock     = os.clock(),
+    lastActPos       = nil,
+    lastActHoney     = nil,
+    lastActPollen    = nil,
+    stallAlerted     = false,
+    loopAlerted      = false,
     currentFps       = M.CFG.BOOT_FPS,
     render3D         = true,
     auto2DActive     = false,
@@ -280,6 +297,48 @@ function M.U.compileLua(source)
     if trimmed == "" or trimmed:sub(1, 1) == "<" then return nil end
     local fn = loadstring(source)
     return (type(fn) == "function") and fn or nil
+end
+
+function M.U.sendWebhook(title, detail)
+    local url = M.CFG.DISCORD_WEBHOOK
+    if type(url) ~= "string" or #url < 20 then return end
+    local req = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(http) == "table" and type(http.request) == "function" and http.request)
+        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+    if not req then return end
+    local body = string.format(
+        "**[%s | UID %d]** %s\n%s | RAM: %s | Rate: %s/h | PT:%d",
+        tostring(LP.Name), UID, tostring(title), tostring(detail or ""),
+        M.U.fmtRam(M.ST.lastRamMb), M.U.fmtNum(BUS.honeyPerHr), M.ST.pineCrowd
+    )
+    task.spawn(function()
+        pcall(function()
+            local payload = M.S.HttpService:JSONEncode({ content = body })
+            req({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = payload,
+            })
+        end)
+    end)
+end
+
+function M.U.appendBenchLog(now)
+    if M.CFG.BENCH_LOG_SEC <= 0 or type(writefile) ~= "function" then return end
+    local path = M.ST.benchFile
+    local existing = M.U.readStr(path)
+    local header = "UnixTime,UptimeHrs,Honey,HoneyPerHr,RamMB,ProgSummary\n"
+    if not existing or #existing == 0 then existing = header end
+    local uptimeHrs = string.format("%.2f", (now - M.ST.bootClock) / 3600)
+    local honey = M.U.getCoreStat("Honey") or 0
+    local cleanProg = tostring(BUS.progSummary or ""):gsub("[,\r\n]", " ")
+    local row = string.format(
+        "%d,%s,%.0f,%d,%d,%s\n",
+        os.time(), uptimeHrs, honey, tonumber(BUS.honeyPerHr) or 0, math.floor(M.ST.lastRamMb), cleanProg
+    )
+    M.U.writeStr(path, existing .. row)
 end
 
 --====================================================================
@@ -471,6 +530,34 @@ function M.VFX.initOnce()
         M.VFX.hookOtherPlayer(plr)
     end
     M.S.Players.PlayerAdded:Connect(M.VFX.hookOtherPlayer)
+end
+
+function M.VFX.runStaticMapStrip()
+    if not M.CFG.STATIC_MAP_STRIP then return end
+    local all = workspace:GetDescendants()
+    local slice = os.clock()
+    for i = 1, #all do
+        if BUS.isReconnecting then return end
+        local obj = all[i]
+        if obj and obj.Parent and not M.VFX.isProtected(obj) then
+            if obj:IsA("BasePart") then
+                pcall(function()
+                    obj.Material = Enum.Material.SmoothPlastic
+                    obj.Reflectance = 0
+                    obj.CastShadow = false
+                    if obj:IsA("MeshPart") then
+                        obj.RenderFidelity = Enum.RenderFidelity.Performance
+                    end
+                end)
+            elseif obj:IsA("SurfaceAppearance") then
+                pcall(function() obj:Destroy() end)
+            end
+        end
+        if (os.clock() - slice) > 0.004 then
+            task.wait(0.08)
+            slice = os.clock()
+        end
+    end
 end
 
 --====================================================================
@@ -1029,6 +1116,7 @@ function M.GUARD.step()
     if st.loopTripped then
         if (honey or 0) - st.loopTripHoney >= 1000 then
             st.loopTripped = false
+            st.loopAlerted = false
             st.resetTimes = { 0, 0, 0 }
         else
             return
@@ -1117,6 +1205,10 @@ function M.GUARD.step()
             st.loopTripHoney = honey or 0
             st.stuckSec = 0
             st.nudgeDone = false
+            if not st.loopAlerted then
+                st.loopAlerted = true
+                M.U.sendWebhook("Loop-Breaker Tripped", "3 resets in 12m | " .. tostring(BUS.progSummary))
+            end
             M.UI.refreshPill()
             return
         end
@@ -1167,8 +1259,13 @@ function M.TELEM.updateHoneyRing(now)
     if BUS.atlasReady and st.ringCount >= 2 then
         if BUS.honeyPerHr < M.CFG.STALL_RATE_MIN then
             st.stallSec = st.stallSec + M.CFG.SLOW_TICK
+            if st.stallSec >= M.CFG.STALL_RED_SEC and not st.stallAlerted then
+                st.stallAlerted = true
+                M.U.sendWebhook("Red Stall (20m)", "0 Honey/hr for 20m | " .. tostring(BUS.progSummary))
+            end
         else
             st.stallSec = 0
+            st.stallAlerted = false
         end
     end
 end
@@ -1227,6 +1324,7 @@ function M.TELEM.checkRamAndFlush(now)
     if mb >= M.CFG.RAM_OOM_MB then
         st.oomStrikes = st.oomStrikes + 1
         if st.oomStrikes >= M.CFG.RAM_OOM_STRIKES then
+            M.U.sendWebhook("OOM Rejoin", "RAM hit " .. M.U.fmtRam(mb) .. " | " .. tostring(BUS.progSummary))
             M.RECON.trigger("OOM " .. M.U.fmtRam(mb), "normal")
             return
         end
@@ -1251,6 +1349,53 @@ function M.TELEM.checkRamAndFlush(now)
     if not st.healthyCleared and (now - st.bootClock) >= 1200 then
         st.healthyCleared = true
         M.U.delFile(st.lockFile)
+    end
+
+    -- Forward milestone alerts from CUSTOM_PROG (keeps CUSTOM_PROG 100% zero-HTTP!)
+    if type(BUS.milestoneMsg) == "string" and #BUS.milestoneMsg > 0 then
+        local msg = BUS.milestoneMsg
+        BUS.milestoneMsg = nil
+        M.U.sendWebhook("Milestone", msg .. " | " .. tostring(BUS.progSummary))
+    end
+
+    -- Silent-Atlas-Freeze Watchdog (catches silent Atlas crashes where Anti-AFK prevents Error 278!)
+    if M.CFG.FREEZE_REJOIN_SEC > 0 and BUS.atlasReady and not BUS.isReconnecting then
+        if BUS.isConverting or BUS.hiveBurstActive then
+            st.lastActClock = now
+        else
+            local char = LP.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local pos = hrp and hrp.Position or nil
+            local curH = M.U.getCoreStat("Honey")
+            local curP = M.U.getCoreStat("Pollen")
+            local moved = false
+            if pos and st.lastActPos then
+                local dx, dz = pos.X - st.lastActPos.X, pos.Z - st.lastActPos.Z
+                if (dx * dx + dz * dz) >= 9 then moved = true end
+            elseif pos then
+                moved = true
+            end
+            if moved or curH ~= st.lastActHoney or curP ~= st.lastActPollen then
+                st.lastActClock = now
+                st.lastActPos = pos
+                st.lastActHoney = curH
+                st.lastActPollen = curP
+            elseif (now - st.lastActClock) >= M.CFG.FREEZE_REJOIN_SEC then
+                M.U.sendWebhook("Silent Freeze (18m)", "Zero activity for 18m | " .. tostring(BUS.progSummary))
+                M.RECON.trigger("Atlas Freeze 18m", "normal")
+                return
+            end
+        end
+    end
+
+    -- Automated 21-Day Benchmark Log (initial baseline row + every 6h, per-UID CSV)
+    if M.CFG.BENCH_LOG_SEC > 0 and BUS.atlasReady then
+        if (not st.benchInitDone and type(BUS.progSummary) == "string" and #BUS.progSummary > 0)
+            or (st.benchInitDone and (now - st.lastBenchClock) >= M.CFG.BENCH_LOG_SEC) then
+            st.benchInitDone = true
+            st.lastBenchClock = now
+            M.U.appendBenchLog(now)
+        end
     end
 
     -- Staggered 3h GPU texture flush
@@ -1479,6 +1624,7 @@ function M.BOOT.run()
     if BUS.isReconnecting then return end
 
     M.RC.postBootOneShot()
+    M.ST.lastActClock = os.clock()
     BUS.atlasReady = true
     env.ATLAS_BOOT_READY = true
     M.U.setFps(M.CFG.STEADY_FPS)
@@ -1487,10 +1633,10 @@ function M.BOOT.run()
         M.U.set3D(false)
     end
 
-    -- Attach targeted Particles/Bees/Camera hooks right as Thread 1 starts draining (prevents 600-item boot overflow!)
+    -- Attach targeted Particles/Bees/Camera hooks right as Thread 1 starts draining
     M.VFX.ensureFolderHooks()
 
-    -- 7. Start strictly 2 steady-state background threads
+    -- 7. Start strictly 2 steady-state background threads FIRST so pill & VFX drain immediately
     task.spawn(function()
         while not BUS.isReconnecting do
             pcall(M.GUARD.step)
@@ -1508,7 +1654,9 @@ function M.BOOT.run()
             task.wait(M.CFG.SLOW_TICK)
         end
     end)
-    -- Boot thread exits permanently here
+
+    -- 8. One-time frame-sliced static map strip runs while Threads 1 & 2 are live, then boot thread exits permanently
+    pcall(M.VFX.runStaticMapStrip)
 end
 
 M.BOOT.run()
