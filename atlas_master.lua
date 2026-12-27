@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v6.4 | Full Audit Pass (Async Map Strip + Clean Freeze/Bench Timers)
+-- atlas_master.lua v6.5 | Dead-Desync Recovery (60 FPS Respawn + 12s Rescue + 30s Rejoin)
 -- PlaceId: 1537690962 | Zero-Override Contract via env.BSS_BUS
 -- Steady-state: 2 background threads | 15 FPS floor | 0 BSS remotes
 --====================================================================
@@ -33,12 +33,14 @@ M.CFG = {
     STALL_AMBER_SEC      = 600,     -- 10 min -> Amber
     STALL_RED_SEC        = 1200,    -- 20 min -> Red
 
-    -- Convert-Aware Anti-Stuck (100% legit walking / health reset)
+    -- Convert-Aware Anti-Stuck & Dead-Desync Recovery (100% legit walking / respawn)
     STUCK_XZ_DIST        = 5.0,
     NUDGE_AT_SEC         = 45,
     RESET_AT_SEC         = 105,
     LOOP_WINDOW_SEC      = 720,     -- 3 resets within 12 min trips loop-breaker
     CONVERT_HOLD_SEC     = 6,
+    DEAD_RESCUE_SEC      = 12,      -- Try 60 FPS Dead-state sync if stuck dead >12s
+    DEAD_REJOIN_SEC      = 30,      -- Clean rejoin if character never respawns after 30s
 
     -- Reconnect & Session-Lock Backoff
     NORMAL_REJOIN_SEC    = 18,
@@ -166,6 +168,8 @@ M.ST = {
     idleTicks        = 0,
     nudgeDone        = false,
     isNudging        = false,
+    deadSec          = 0,
+    deadRescueTried  = false,
     resetTimes       = { 0, 0, 0 },
     resetIdx         = 1,
     loopTripped      = false,
@@ -1105,8 +1109,72 @@ function M.GUARD.step()
     end
     BUS.isConverting = (now - st.lastConvertClock) <= M.CFG.CONVERT_HOLD_SEC
 
-    -- Pause Anti-Stuck during boot, reconnect, Hive burst, or active conversion
-    if not BUS.atlasReady or BUS.isReconnecting or BUS.hiveBurstActive or BUS.isConverting then
+    if not BUS.atlasReady or BUS.isReconnecting then
+        st.stuckSec = 0
+        st.nudgeDone = false
+        return
+    end
+
+    -- Dead-Desync Recovery (runs BEFORE convert/loop gates so 15 FPS client-dead desyncs recover fast!)
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local head = char and char:FindFirstChild("Head")
+
+    local isDead = (not char) or (not hum) or (not hrp) or (hum.Health <= 0)
+    if not isDead then
+        local okSt, hSt = pcall(function() return hum:GetState() end)
+        if okSt and hSt == Enum.HumanoidStateType.Dead then
+            isDead = true
+        elseif head and head:IsA("BasePart") and (head.Position - hrp.Position).Magnitude > 10 then
+            -- Detects client-side BreakJoints zombie desync (head detached from body!)
+            isDead = true
+        end
+    end
+
+    if isDead then
+        st.stuckSec = 0
+        st.nudgeDone = false
+        st.lastPos = nil
+        st.deadSec = st.deadSec + M.CFG.FAST_TICK
+
+        -- Boost to 60 FPS during death/respawn so Roblox never drops death/respawn replication at 15 FPS
+        if st.currentFps < M.CFG.BOOT_FPS then
+            M.U.setFps(M.CFG.BOOT_FPS)
+        end
+
+        -- 12s stuck dead: force server-side Dead state replication once
+        if st.deadSec >= M.CFG.DEAD_RESCUE_SEC and not st.deadRescueTried then
+            st.deadRescueTried = true
+            pcall(function()
+                if hum and hum.Parent then
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+                    hum:ChangeState(Enum.HumanoidStateType.Dead)
+                    hum.Health = 0
+                end
+                if char and char.Parent then
+                    char:BreakJoints()
+                end
+            end)
+        end
+
+        -- 30s stuck dead: server desync confirmed -> clean rejoin immediately (never stays dead forever!)
+        if st.deadSec >= M.CFG.DEAD_REJOIN_SEC then
+            M.U.sendWebhook("Dead Desync (30s)", "Character stuck dead >30s | " .. tostring(BUS.progSummary))
+            M.RECON.trigger("Dead Desync", "normal")
+        end
+        return
+    elseif st.deadSec > 0 then
+        -- Character cleanly respawned -> restore 15 FPS steady cap immediately
+        st.deadSec = 0
+        st.deadRescueTried = false
+        if not st.isNudging and not BUS.isReconnecting then
+            M.U.setFps(M.CFG.STEADY_FPS)
+        end
+    end
+
+    -- Pause Anti-Stuck during Hive burst or active conversion
+    if BUS.hiveBurstActive or BUS.isConverting then
         st.stuckSec = 0
         st.nudgeDone = false
         return
@@ -1121,16 +1189,6 @@ function M.GUARD.step()
         else
             return
         end
-    end
-
-    local char = LP.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local hrp = char and char:FindFirstChild("HumanoidRootPart")
-    if not hum or not hrp or hum.Health <= 0 then
-        st.stuckSec = 0
-        st.nudgeDone = false
-        st.lastPos = nil
-        return
     end
 
     -- Movement-intent gate: tolerate brief Atlas waypoint pauses (require 3 idle ticks = 4.5s before wiping stuckSec!)
@@ -1216,7 +1274,15 @@ function M.GUARD.step()
         st.resetIdx = (st.resetIdx % 3) + 1
         st.stuckSec = 0
         st.nudgeDone = false
-        hum.Health = 0
+        st.isNudging = true
+        M.U.setFps(M.CFG.BOOT_FPS)
+        pcall(function()
+            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+            hum:ChangeState(Enum.HumanoidStateType.Dead)
+            hum.Health = 0
+        end)
+        task.wait(1.2)
+        st.isNudging = false
     end
 end
 
@@ -1316,8 +1382,8 @@ function M.TELEM.checkRamAndFlush(now)
     local mb = M.U.getRamMb()
     st.lastRamMb = mb
 
-    -- Re-assert 15 FPS floor cleanly on 30s tick (when not nudging) + catch late-spawning folders
-    if not st.isNudging and not BUS.isReconnecting then M.U.setFps(M.CFG.STEADY_FPS) end
+    -- Re-assert 15 FPS floor cleanly on 30s tick (when not nudging or respawning) + catch late-spawning folders
+    if not st.isNudging and st.deadSec == 0 and not BUS.isReconnecting then M.U.setFps(M.CFG.STEADY_FPS) end
     M.VFX.ensureFolderHooks()
 
     -- Hard OOM Guard (2350MB x 3 strikes)
