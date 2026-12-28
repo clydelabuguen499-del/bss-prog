@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v7.6 | 1537690962 | Bugfix Hardened Fleet Edition (Safe Overrides + Instant Urgent Webhook + Nil Guards)
+-- atlas_master.lua v7.7.1 | 1537690962 | Bugfix Hardened Fleet Edition (Safe Overrides + Instant Urgent Webhook + Nil Guards)
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -726,6 +726,15 @@ function M.DAILY.prefix(text,limit)
     return text:sub(1,i-1)
 end
 
+-- Optional first/last observed bee counts. Old schema-1 rows remain readable.
+function M.DAILY.beePoint(row,n,wall)
+    if type(n)~="number" or n%1~=0 or n<1 or n>50 or type(wall)~="number"
+        or not (wall>0 and wall<100000000000) or M.DAILY.day(math.floor(wall))~=row.day then return end
+    if row.beeAt and (wall<row.beeAt or n<row.bees) then return end
+    if not row.beeStart then row.beeStart,row.beeSince=n,wall end
+    row.bees,row.beeAt=n,wall
+end
+
 function M.DAILY.load(path)
     local raw = M.U.readStr(path)
     if not raw or #raw > 131072 or not M.S.HttpService then return end
@@ -753,6 +762,12 @@ function M.DAILY.load(path)
                 end
             end
             if type(src.summary) == "string" then r.summary=M.DAILY.prefix(src.summary,480) end
+            if type(src.beeAt)=="number" and src.beeAt<=r.updated+5 then
+                if type(src.beeSince)=="number" and src.beeSince<=src.beeAt then
+                    M.DAILY.beePoint(r,src.beeStart,src.beeSince)
+                end
+                M.DAILY.beePoint(r,src.bees,src.beeAt)
+            end
             rows[#rows+1]=r
         else
             return nil
@@ -860,6 +875,19 @@ function M.DAILY.note(msg)
     M.DAILY.force=true
 end
 
+-- The existing summary carries the observation time, independently of the save timer.
+function M.DAILY.capture(row,text,wall)
+    local stamp=tonumber(text:match(" | Seen=(%d+) | ETA "))
+    if stamp and (stamp>wall+2 or wall-stamp>120 or M.DAILY.day(stamp)~=row.day) then
+        return "Waiting for fresh progress"
+    end
+    local n=text:match("^(%d+)/%d+B ") or text:match("^(%d+)B ")
+    if BUS.atlasReady and not BUS.isReconnecting then
+        M.DAILY.beePoint(row,tonumber(n),stamp or wall)
+    end
+    return (text:gsub(" | Seen=%d+ | ETA "," | ETA "))
+end
+
 function M.DAILY.save(now,closing)
     local d,st=M.DAILY,M.ST
     if not d.row or not M.S.HttpService then return end
@@ -870,8 +898,8 @@ function M.DAILY.save(now,closing)
     d.rotate(os.time())
     local r=d.row
     r.peakRam=math.max(r.peakRam,st.lastRamMb or 0)
+    local text=d.capture(r,tostring(BUS.progSummary or ""),os.time())
     if not closing and not d.force and now<(d.nextSave or 0) then return end
-    local text=tostring(BUS.progSummary or "")
     if text~="" then
         local eta=text:match(" | ETA [^|]+$")
         if eta and #text>480 and #eta<160 then text=d.prefix(text,480-#eta)..eta end
