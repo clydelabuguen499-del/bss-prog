@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.5.1 | atlas_master v7.8 | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.5.2 | atlas_master v7.8 | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -1497,7 +1497,10 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     if not P.ready() or P.isBlacklisted(itemName) or P.SKIP_GUARD[P.normStr(itemName)] or P.isBackedOff(itemName) or not P.actionReady() then
         return false
     end
-    if itemName=="Diamond Mask" then
+    if itemName=="Bubble Mask" then
+        if not info or (info.filledBees or 0)<25 or type(stats)~="table"
+            or P.bubbleDone(stats) then return false end
+    elseif itemName=="Diamond Mask" then
         if not info or (info.filledBees or 0)<35 or type(stats)~="table"
             or not P.readOwned(stats,"Bubble Mask",nil) or P.readOwned(stats,"Diamond Mask",nil)
             or P.comfortingVial(stats.Eggs)==0 then return false end
@@ -2341,7 +2344,8 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             if P.hasOwned(stats,step.name,step.slot) then firstLabel="Verify Petal Belt"; break end
         end
         if step.isDiamondMask and not hasBubble then
-            firstLabel=firstLabel or "Bubble Mask first"
+            -- A missing prerequisite must not replace the current hive goal.
+            if filledBees>=25 and not firstLabel then firstLabel="Bubble Mask retry" end
             break
         end
         local missing=(step.name=="Bubble Mask" and not hasBubble)
@@ -2932,11 +2936,14 @@ function P.runBlender(blenderEvent, statsEvent, stats)
     local dLock      = (bPhase >= 2 or (P.ST.lastFilledBees or 0) >= 35) and (not hasDiamond)
 
     local queue
-    if bPhase == 1 then
+    if (P.ST.lastFilledBees or 0)<25 then
+        -- Elite extracts are added below. Existing orders still use blendService.
+        queue={}
+    elseif bPhase == 1 then
         queue = P.bubbleDone(stats)
             and { { key = "Oil", target = 150 }, { key = "Glitter", target = 100 }, { key = "BlueExtract", target = 250 } }
             or  { { key = "Oil", target = 25 },  { key = "Glitter", target = 15 } }
-        if (P.ST.lastFilledBees or 0)>=25 and not P.bubbleDone(stats) then
+        if not P.bubbleDone(stats) then
             queue[#queue+1]={key="BlueExtract",target=50}
         end
     elseif bPhase == 2 then
@@ -3072,7 +3079,7 @@ function P.runBlender(blenderEvent, statsEvent, stats)
             end
         end
     end
-    P.blendStatus(shortage or ("P"..bPhase.." | No eligible order"))
+    P.blendStatus(shortage or ((P.ST.lastFilledBees or 0)<25 and "Waiting for 25 bees") or ("P"..bPhase.." | No eligible order"))
     return false
 end
 
