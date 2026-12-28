@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.1.1 | atlas_master v7.7.1 | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.2 | atlas_master v7.7.1 | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -170,8 +170,8 @@ P.GUARDS = {
         mats={BlueExtract=3,Blueberry=50,RoyalJelly=5,MoonCharm=15}},
     {name="Elite Red Guard",slot="RightGuard",minBees=22,cost=5000000,requires="Honey Dipper",
         mats={RedExtract=3,Strawberry=50,RoyalJelly=5,Stinger=5}},
-    {name="Hasty Guard",slot="LeftGuard",minBees=10,cost=300000,requires="Compressor",mats={MoonCharm=5}},
-    {name="Looker Guard",slot="RightGuard",minBees=15,cost=300000,requires="Electro-Magnet",mats={SunflowerSeed=25}},
+    {name="Hasty Guard",slot="LeftGuard",minBees=10,maxBees=19,cost=300000,requires="Compressor",mats={MoonCharm=5}},
+    {name="Looker Guard",slot="RightGuard",minBees=15,maxBees=21,cost=300000,requires="Electro-Magnet",mats={SunflowerSeed=25}},
 }
 
 P.HARD_BLACKLIST = {
@@ -1256,6 +1256,8 @@ function P.analyzeHive(stats)
     if #info.eventOverwriteCells > 1 then table.sort(info.eventOverwriteCells, byRowCol) end
     if info.minBeeLevel == 999 then info.minBeeLevel = 1 end
     if quickFilled ~= info.filledBees or quickFilled > 50 or (quickFilled == 0 and visUnlocked < 25) then return nil end
+    -- A partially replicated hive must not unlock obsolete starter guards.
+    info.guardCountIncomplete = visUnlocked < 25
     if P.ST.lastHiveRef ~= hive then
         P.clearCycle()
         P.ST.firstHatchSent = nil
@@ -1406,9 +1408,31 @@ function P.nextEggTier(cur)
     return 10000000
 end
 
-function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
+-- Purchase bounds do not affect the use of equipment already owned.
+function P.guardRange(g,count,incomplete)
+    return count>=g.minBees and (not g.maxBees or (not incomplete
+        and math.max(count,P.ST.guardPeak or 0)<=g.maxBees))
+end
+
+function P.guardAllowed(name,stats,count,incomplete)
+    if type(count)~="number" or count<1 or count>50 or count%1~=0 then return false end
+    local key=P.normStr(name)
+    for _,g in ipairs(P.GUARDS) do
+        if key==P.normStr(g.name) then
+            return P.CFG.AUTO_GUARDS and P.guardRange(g,count,incomplete)
+        end
+    end
+    if count<35 or type(stats)~="table" or not P.hasOwned(stats,"Diamond Mask","Hat") then return false end
+    return key=="cobaltguard" or (key=="crimsonguard" and P.hasOwned(stats,"Cobalt Guard","LeftGuard"))
+end
+
+function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCost, stats, info)
     if not P.ready() or P.isBlacklisted(itemName) or P.SKIP_GUARD[P.normStr(itemName)] or P.isBackedOff(itemName) or not P.actionReady() then
         return false
+    end
+    if P.normStr(itemName):sub(-5)=="guard" then
+        if not info or not P.guardAllowed(itemName,stats,info.filledBees,info.guardCountIncomplete)
+            or P.readOwned(stats,itemName,slot) then return false end
     end
     local beforeHoney = P.getHoney(nil)
     if expectedCost and beforeHoney < expectedCost then return false end
@@ -2063,7 +2087,7 @@ function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
     if honey<keep+300000 then return nil end
     local blocked={}
     for _,g in ipairs(P.GUARDS) do
-        if count>=g.minBees and not blocked[g.slot] then
+        if not blocked[g.slot] and P.guardRange(g,count,info.guardCountIncomplete) then
             if P.hasOwned(stats,g.name,g.slot) then
                 blocked[g.slot]=true
             elseif P.hasOwned(stats,g.requires,g.requires=="Compressor" and "Container" or "Collector")
@@ -2176,6 +2200,10 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             elseif step.isDiamondMask and diamondEggStall then
                 bypassed = true
                 firstLabel = firstLabel or ("DiaMask(" .. diamondEggs .. "/5E)")
+            elseif (step.slot=="LeftGuard" or step.slot=="RightGuard")
+                and not P.guardAllowed(step.name,stats,filledBees) then
+                -- Never reserve or order a locked guard, even with fewer than five Diamond Eggs.
+                bypassed=true
             elseif step.needsSpiritPetal and P.getItemCount(eggs, "SpiritPetal") < 1 then
                 bypassed = true
             elseif step.bypassOnLowStingers then
@@ -2339,10 +2367,12 @@ function P.getBlenderPhase(stats, eggs)
         local dFull  = P.getItemCount(eggs, "Oil") >= 150 and P.getItemCount(eggs, "Glitter") >= 100 and P.getItemCount(eggs, "BlueExtract") >= 250
         if not (dStall and dFull) then return 1 end
     end
-    -- FAST_TRACK_COCO: if Cobalt owned and SpiritPetal == 0, skip premature StarJelly crafting -> jump to Coco mats!
-    if not hasCobalt then return 2 end
+    -- With FAST_TRACK_COCO, defer Star Jelly until a Spirit Petal is available.
+    -- Diamond supplies are complete during an egg stall. Cobalt cannot be bought yet.
+    -- Continue Petal/Coco preparation and return to Cobalt after Diamond ownership.
+    if hasDiamond and not hasCobalt then return 2 end
     if not hasPetalB and not (P.CFG.FAST_TRACK_COCO and P.getItemCount(eggs, "SpiritPetal") < 1) then return 2 end
-    if not hasCoco or (not P.hasOwned(stats, "Crimson Guard", "RightGuard") and P.getItemCount(eggs, "Stinger") >= 80) then return 3 end
+    if not hasCoco or (hasDiamond and hasCobalt and not P.hasOwned(stats, "Crimson Guard", "RightGuard") and P.getItemCount(eggs, "Stinger") >= 80) then return 3 end
     return 4
 end
 
@@ -2591,6 +2621,7 @@ function P.runBlender(blenderEvent, statsEvent, stats)
             end
         end
     elseif bPhase == 2 then
+        local needCobalt=hasDiamond and not hasCobalt
         local wantPetalMats = (not P.hasOwned(stats, "Petal Belt", "Belt"))
             and not (P.CFG.FAST_TRACK_COCO and P.getItemCount(eggs, "SpiritPetal") < 1)
         if wantPetalMats then
@@ -2600,20 +2631,21 @@ function P.runBlender(blenderEvent, statsEvent, stats)
             local glHeadroom = math.min(sjMissing * 3, P.CFG.BLENDER_HEAVY_BATCH * 3)
             queue = {
                 { key = "Glitter", target = glReserve + glHeadroom },
-                { key = "BlueExtract", target = (hasCobalt and 0 or 100) + (dAdd * 250) },
-                { key = "Enzymes", target = hasCobalt and 0 or 50 },
-                { key = "Glue", target = hasCobalt and 100 or 50 },
+                { key = "BlueExtract", target = (needCobalt and 100 or 0) + (dAdd * 250) },
+                { key = "Enzymes", target = needCobalt and 50 or 0 },
+                { key = "Glue", target = 100 },
                 { key = "StarJelly", target = 25, needGlitter = glReserve },
             }
         else
             -- FAST_TRACK_COCO with SpiritPetal == 0: craft strictly Cobalt Guard mats without burning RJ/Glitter on Star Jelly!
             queue = {
-                { key = "Glitter", target = (hasCobalt and 0 or 25) + (dAdd * 100) },
-                { key = "BlueExtract", target = (hasCobalt and 0 or 100) + (dAdd * 250) },
-                { key = "Enzymes", target = hasCobalt and 0 or 50 },
+                { key = "Glitter", target = (needCobalt and 25 or 0) + (dAdd * 100) },
+                { key = "BlueExtract", target = (needCobalt and 100 or 0) + (dAdd * 250) },
+                { key = "Enzymes", target = needCobalt and 50 or 0 },
             }
         end
     elseif bPhase == 3 then
+        local needCrimson=hasDiamond and hasCobalt and not hasCrimson
         local tdGoal = (hasClog and 0 or 50) + (hasCan and 0 or 150)
         local tdMissing = math.max(0, tdGoal - P.getItemCount(eggs, "TropicalDrink"))
         -- Next-batch Enzymes & Oil headroom for Tropical Drink (2 Enzymes + 2 Oil each) while preserving all reserves!
@@ -2621,11 +2653,11 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         queue = {
             { key = "TropicalDrink", target = tdGoal },
             { key = "Enzymes",       target = tdSubHeadroom },
-            { key = "Oil",           target = (hasCrimson and 0 or 50) + (hasClog and 0 or 100) + (dAdd * 150) + tdSubHeadroom },
+            { key = "Oil",           target = (needCrimson and 50 or 0) + (hasClog and 0 or 100) + (dAdd * 150) + tdSubHeadroom },
             { key = "Glue",          target = hasClog and 0 or 100 },
             { key = "BlueExtract",   target = (hasCan and 0 or 150) + (dAdd * 250) },
-            { key = "RedExtract",    target = (hasCrimson and 0 or 100) + (hasCan and 0 or 150) },
-            { key = "Glitter",       target = (hasCrimson and 0 or 25) + (dAdd * 100) },
+            { key = "RedExtract",    target = (needCrimson and 100 or 0) + (hasCan and 0 or 150) },
+            { key = "Glitter",       target = (needCrimson and 25 or 0) + (dAdd * 100) },
         }
     else
         local mSw = math.max(0, 75 - P.getItemCount(eggs, "SwirledWax"))
@@ -2641,10 +2673,15 @@ function P.runBlender(blenderEvent, statsEvent, stats)
     end
 
     -- Later phases can omit Red Extract entirely. Use idle capacity only.
-    if P.CFG.AUTO_GUARDS and (bPhase==2 or bPhase==4) and P.ST.lastFilledBees>=22
+    if P.CFG.AUTO_GUARDS and bPhase~=1 and P.ST.lastFilledBees>=22
         and P.getItemCount(eggs,"RedExtract")<3 and P.hasOwned(stats,"Honey Dipper","Collector")
         and not P.hasOwned(stats,"Elite Red Guard","RightGuard") then
         queue[#queue+1]={key="RedExtract",target=3}
+    end
+
+    if P.CFG.AUTO_GUARDS and bPhase~=1 and P.ST.lastFilledBees>=20
+        and P.hasOwned(stats,"Honey Dipper","Collector") and not P.hasOwned(stats,"Elite Blue Guard","LeftGuard") then
+        queue[#queue+1]={key="BlueExtract",target=3+(dLock and P.DIAMOND_LOCK.BlueExtract or 0)}
     end
 
     local function placeBatch(rKey, deficit)
@@ -3009,6 +3046,7 @@ task.spawn(function()
                 local eggs       = stats.Eggs or {}
                 local filledBees = hiveInfo.filledBees
                 P.ST.lastFilledBees = filledBees
+                P.ST.guardPeak = math.max(P.ST.guardPeak or 0,filledBees)
                 local safeHiveWin = P.isSafeHiveWindow(filledBees)
 
                 P.ST.gearPlan = { stats = stats, ranks = {} }
@@ -3241,8 +3279,8 @@ task.spawn(function()
 
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- Optional catch-up. A dispatched attempt invalidates this snapshot even on timeout.
-                if guard and P.canSpend(guard.cost,guardKeep) and not P.readOwned(stats,guard.name,guard.slot) then
-                    if P.buyGearRemote(itemEvent,statsEvent,guard.name,"Accessory",guard.slot,guard.cost) then
+                if guard and P.canSpend(guard.cost,guardKeep) then
+                    if P.buyGearRemote(itemEvent,statsEvent,guard.name,"Accessory",guard.slot,guard.cost,stats,hiveInfo) then
                         P.setHUD("Bought "..guard.name.."!",true)
                         P.followGear()
                         return
@@ -3251,7 +3289,7 @@ task.spawn(function()
                 end
                 -- PRIORITY 1: Buy Ready Priority Gear
                 if buyStep then
-                    if P.buyGearRemote(itemEvent, statsEvent, buyStep.name, buyStep.cat, buyStep.slot, buyStep.cost) then
+                    if P.buyGearRemote(itemEvent, statsEvent, buyStep.name, buyStep.cat, buyStep.slot, buyStep.cost, stats, hiveInfo) then
                         if P.MILESTONE_GEAR[buyStep.name] then
                             local m = "Bought " .. buyStep.name .. "!"
                             BUS.milestoneMsg = (type(BUS.milestoneMsg) == "string" and #BUS.milestoneMsg > 0) and (BUS.milestoneMsg .. " + " .. m) or m
