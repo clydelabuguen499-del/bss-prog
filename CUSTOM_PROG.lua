@@ -1,6 +1,6 @@
 --====================================================================
--- CUSTOM_PROG.lua v11.1 | Paired with atlas_master v7.1 | Bugfix Hardened Fleet Edition
--- Event Bees + Auto-Equip + Speed-Bee Roller + Blender Stall Fixes + Collapsible HUD.
+-- CUSTOM_PROG.lua v11.9.1 | atlas_master v7.6 | Basic-only Royal Jelly
+-- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
 --====================================================================
@@ -36,11 +36,9 @@ P.CFG = {
     RESERVE_STINGERS_FOR_VICIOUS = true, -- Protect 250 Stingers from Guards while Vicious Bee is unowned
     AUTO_EQUIP_BEST_GEAR     = true,  -- Re-equip higher-tier owned gear if respawn/lag left old gear equipped
     AUTO_RJ_BASIC_BEES       = true,  -- Safe Auto-RJ ONLY on confirmed ungifted Basic Bees
-    AUTO_RJ_FILLER_BEES      = true,  -- Safe Hybrid-Blue Roller (25B+): replaces ONLY ungifted Stubborn/Brave/Fire/Demon (keeps Riley/Rad/Rascal + 2 Hasty/Ninja!)
-    AUTO_RJ_SPEED_BEES       = true,  -- Active Speed-Bee Roller (25B+): rolls 3rd+ duplicate ungifted low-tier commons/rares until 2 Hasty/Ninja
-    RJ_ROLL_RESERVE          = 550,   -- Minimum RJ kept untouched for Blender (500 floor + 50 buffer)
     AUTO_BUY_SURPLUS_RJ      = true,  -- Surplus-only RJ buyer (25B+, strictly above reservedHoney)
-    RJ_TARGET_STOCK          = 600,   -- Keep RJ topped up for Blender + Hybrid-Blue rolling
+    RJ_TARGET_STOCK          = 600,   -- Keep RJ topped up for Blender + Basic-only rolling
+    AUTO_BASELINE_BEE_LEVEL = true,
     AUTO_TREATS              = true,  -- Regular Treats ONLY (Vicious Lv12 -> Overflow 10/12/15)
     TREAT_BATCH_MIN          = 1000,
     TREAT_BATCH_MAX          = 5000,
@@ -174,11 +172,7 @@ for k in pairs(P.HARD_BLACKLIST) do
     P.HARD_BLACKLIST_NORM[string.gsub(string.lower(k), "%s+", "")] = true
 end
 
--- Safe Hybrid-Blue Roller (25B+): ONLY ungifted Stubborn/Brave/Fire/Demon are ever replaced!
--- Keeps Riley, Rad, Rascal (red quests), all Gifted, Event, Mythic, Vicious, Blue core, & Hasty/Ninja!
-P.FILLER_BEES = { Stubborn = true, Brave = true, Fire = true, Demon = true }
 P.SPEED_BEES  = { Hasty = true, Ninja = true }
-P.SPEED_ROLL_CANDIDATES = { Bomber = true, Bumble = true, Cool = true, Looker = true, Exhausted = true }
 
 -- STRICT Hatch Whitelist: ONLY Gold, Silver, Basic, and the 4 owned Priority Event Eggs may EVER be hatched!
 -- Diamond, Mythic, Star, Gifted, and all other special eggs remain 100% HARD-BLOCKED from hatching!
@@ -394,7 +388,7 @@ P.EQUIP_BUCKETS = {
 --====================================================================
 -- 2. UTILITIES, BACKOFF & COMPACT HUD (Y=88, ABOVE ATLAS PILL)
 --====================================================================
-function P.normStr(s) return string.gsub(string.lower(tostring(s or "")), "%s+", "") end
+function P.normStr(s) return (string.gsub(string.lower(tostring(s or "")), "%s+", "")) end
 
 function P.fmtNum(n)
     n = tonumber(n) or 0
@@ -425,13 +419,20 @@ function P.callRemote(remote, ...)
     local action, payload = ...
     if action == "Purchase" and (type(payload) ~= "table"
         or P.isBlacklisted(payload.Type) or P.isBlacklisted(payload.Category)) then return nil end
-    if remote:IsA("RemoteFunction") then return remote:InvokeServer(...) end
+    if remote:IsA("RemoteFunction") then
+        local reply = remote:InvokeServer(...)
+        if P.ready() and remote.Parent then return reply end
+        return nil
+    end
     if remote:IsA("RemoteEvent") then remote:FireServer(...) end
     return nil
 end
 
-function P.actionReady() return (os.clock() - P.ST.lastActionAt) >= P.CFG.ACTION_COOLDOWN end
-function P.markAction() P.ST.lastActionAt = os.clock() end
+function P.actionReady() return P.ready() and (os.clock() - P.ST.lastActionAt) >= P.CFG.ACTION_COOLDOWN end
+function P.markAction()
+    P.ST.lastActionAt = os.clock()
+    P.ST.actionSeq = (P.ST.actionSeq or 0) + 1
+end
 function P.isBackedOff(key) return os.clock() < (P.ST.backoffUntil[key] or 0) end
 function P.recordSuccess(key) P.ST.fails[key] = nil; P.ST.backoffUntil[key] = nil end
 
@@ -489,7 +490,8 @@ function P.initHUD()
         corner.CornerRadius = UDim.new(0, 5)
         corner.Parent = frame
 
-        local lbl = Instance.new("TextLabel")
+        local lbl = Instance.new("TextButton")
+        lbl.AutoButtonColor = false
         lbl.Name = "Txt"
         lbl.BackgroundTransparency = 1
         lbl.Position = UDim2.new(0, 6, 0, 0)
@@ -527,6 +529,13 @@ function P.initHUD()
             end)
         end)
 
+        pcall(function()
+            lbl.Activated:Connect(function()
+                if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN then return end
+                P.ST.showETA = not P.ST.showETA
+                pcall(P.refreshHUDVisual)
+            end)
+        end)
         P.ST.hudFrame = frame
         P.ST.hudBtn = btn
         P.ST.hudLabel = lbl
@@ -542,7 +551,7 @@ function P.refreshHUDVisual()
         btn.Text = "[+]"
     else
         frame.Size = UDim2.new(0, 326, 0, 22)
-        lbl.Text = "PROG: " .. P.ST.lastHudText
+        lbl.Text = P.ST.showETA and ("ETA " .. (P.ST.eta or "Waiting...")) or ("PROG: " .. P.ST.lastHudText)
         btn.Text = "[-]"
     end
 end
@@ -592,10 +601,12 @@ function P.updatePollenTracker()
         P.clearCycle()
         return nil,nil
     end
-    if st.cycleChar ~= char or (st.polledAt and now - st.polledAt > P.CFG.IDLE_CYCLE_INTERVAL) then
+    local wall=os.time()
+    if st.cycleChar ~= char or (st.polledAt and (now<st.polledAt or now-st.polledAt>P.CFG.IDLE_CYCLE_INTERVAL))
+        or (st.pollenWall and (wall<st.pollenWall or wall-st.pollenWall>P.CFG.IDLE_CYCLE_INTERVAL+1)) then
         P.clearCycle()
     end
-    st.cycleChar, st.polledAt = char, now
+    st.cycleChar, st.polledAt, st.pollenWall = char, now, wall
     if pol >= math.max(50, cap * 0.75) then
         if not st.sawFullBag or st.sawDrain then st.hiveAttempts = 0 end
         st.sawFullBag, st.sawDrain = true,false
@@ -615,11 +626,10 @@ function P.updatePollenTracker()
     return pol,cap
 end
 
-function P.isSafeHiveWindow(filledBees, allowFirstFallback)
+function P.isSafeHiveWindow(filledBees)
     if not P.ready() or type(filledBees) ~= "number" or filledBees < 0 then return false end
     local pol = P.updatePollenTracker()
     if filledBees == 0 then
-        if allowFirstFallback then return true end
         return P.ST.firstHatchSent == nil or os.clock() - (P.ST.firstHatchSent or 0) >= 10
     end
     if (P.ST.hiveAttempts or 0) >= math.min(2,P.CFG.HIVE_BURST_MAX) then return false end
@@ -639,6 +649,32 @@ function P.getItemCount(eggs, name)
         end
     end
     local target = P.normStr(name)
+    -- Build the fallback index lazily, once per read-only planning pass.
+    -- Preserve exact-key and alias precedence, including the first normalized match.
+    local plan = P.ST.gearPlan
+    if plan and plan.stats.Eggs == eggs then
+        local index = plan.itemIndex
+        if not index then
+            index = {}
+            local order = 0
+            for key, value in pairs(eggs) do
+                local normalized = P.normStr(key)
+                if not index[normalized] then
+                    order = order + 1
+                    index[normalized], index[order] = order, tonumber(value) or 0
+                end
+            end
+            plan.itemIndex = index
+        end
+        local hit = index[target]
+        if aliases then
+            for _, alias in ipairs(aliases) do
+                local other = index[P.normStr(alias)]
+                if other and (not hit or other < hit) then hit = other end
+            end
+        end
+        return hit and index[hit] or 0
+    end
     for k, val in pairs(eggs) do
         local nk = P.normStr(k)
         if nk == target then return tonumber(val) or 0 end
@@ -710,19 +746,27 @@ function P.getBuckoQuests(stats)
     return done
 end
 
+-- Only static tier names persist. No live character, inventory or hive data here.
+P.tierNames = {}
+for slot, tiers in pairs(P.TIERS) do
+    local lookup = {}
+    for name in pairs(tiers) do
+        local key = string.gsub(string.lower(name), "[^%w]", "")
+        lookup[key] = lookup[key] or name
+    end
+    P.tierNames[slot] = lookup
+end
+
 function P.getCurrentlyEquippedInSlot(stats, slot)
     local tierMap = P.TIERS[slot]
     if not tierMap then return 0, nil end
     local best, bestName = 0, nil
-    local function cleanKey(s) return string.gsub(string.lower(tostring(s or "")), "[^%w]", "") end
     local function chk(n)
         if type(n) ~= "string" then return end
         local r = tierMap[n]
         if not r then
-            local nl = cleanKey(n)
-            for k, v in pairs(tierMap) do
-                if cleanKey(k) == nl then r, n = v, k; break end
-            end
+            local name = P.tierNames[slot][string.gsub(string.lower(n), "[^%w]", "")]
+            if name then r, n = tierMap[name], name end
         end
         if r and r > best then best, bestName = r, n end
     end
@@ -792,7 +836,20 @@ function P.getEquippedRankInSlot(stats, slot)
     return best
 end
 
+-- Scope results to a single non-yielding plan. Verification and purchases always read live.
 function P.hasOwned(stats, itemName, slot)
+    local plan = P.ST.gearPlan
+    if not plan or stats ~= plan.stats then return P.readOwned(stats,itemName,slot) end
+    local byName = plan[slot or false]
+    if not byName then
+        byName = {}
+        plan[slot or false] = byName
+    end
+    if byName[itemName] == nil then byName[itemName] = P.readOwned(stats,itemName,slot) end
+    return byName[itemName]
+end
+
+function P.readOwned(stats, itemName, slot)
     if P.ST.sessionOwned[itemName] then return true end
     if type(stats) ~= "table" then return false end
     local noSpace = string.gsub(itemName, "%s+", "")
@@ -815,7 +872,16 @@ function P.hasOwned(stats, itemName, slot)
 
     if slot and P.TIERS[slot] then
         local tr = P.TIERS[slot][itemName]
-        if tr and P.getEquippedRankInSlot(stats, slot) > tr then return true end
+        if tr then
+            local plan = P.ST.gearPlan
+            local ranks = plan and plan.stats == stats and plan.ranks
+            local rank = ranks and ranks[slot]
+            if not rank then
+                rank = P.getEquippedRankInSlot(stats, slot)
+                if ranks then ranks[slot] = rank end
+            end
+            if rank > tr then return true end
+        end
     end
 
     local function truthy(v) return v == true or (type(v) == "number" and v > 0) end
@@ -840,16 +906,15 @@ end
 
 function P.getServerMaxSlots(stats, filledHint)
     if type(stats) ~= "table" then return nil end
-    local uc = tonumber(stats.UnlockedCells)
-    if uc and uc >= 0 and uc <= 50 then
-        uc = math.floor(uc)
-        if uc > 25 then return uc
-        elseif uc < 25 then return 25 + uc
-        else return ((filledHint or 0) > 25) and 50 or 25 end
-    end
     for _, k in ipairs({ "MaxBees", "HiveSlots", "MaxHiveSlots", "MaxSlots", "HiveSlotCount" }) do
         local v = tonumber(stats[k])
-        if v and v >= 25 and v <= 50 then return math.floor(v) end
+        if v and v >= 25 and v <= 50 and v%1==0 and v >= (filledHint or 0) then return v end
+    end
+    local uc = tonumber(stats.UnlockedCells)
+    if uc and uc>=0 and uc<=50 and uc%1==0 then
+        if uc==25 and (filledHint or 0)>25 then return 50 end
+        local total=uc<25 and 25+uc or uc
+        if total >= (filledHint or 0) then return total end
     end
     return nil
 end
@@ -875,7 +940,11 @@ function P.readStatsCell(stats, x, y, cellName)
         local e = col[y] or col[tostring(y)]
         if type(e) == "table" or type(e) == "string" then return e end
     end
-    return (cellName and grid[cellName]) or grid["C" .. x .. "," .. y] or grid[(y - 1) * 5 + x]
+    local direct = (cellName and grid[cellName]) or grid["C" .. x .. "," .. y]
+    if direct then return direct end
+    local flat = grid[(y - 1) * 5 + x]
+    if type(flat) == "table" and (flat[1] or flat.y1 or flat.Y1) then return nil end
+    return flat
 end
 
 -- Diff-cached Gifted Detector with 60s TTL + live bypass before RJ (100% protects newly Gifted Basic Bees!)
@@ -884,6 +953,9 @@ function P.isBasicCellGifted(cellKey, sEntry, cell, rawCt, bypassCache)
     if type(sEntry) == "string" and sEntry:lower():find("gifted", 1, true) then return true end
     if type(sEntry) == "table" then
         if sEntry.G == true or sEntry.Gifted == true or sEntry.gifted == true
+            or (tonumber(sEntry.gifted) or 0) > 0 or sEntry.isGifted == true
+            or P.normStr(sEntry.Gifted) == "true" or P.normStr(sEntry.IsGifted) == "true"
+            or sEntry.IsGifted == true or (tonumber(sEntry.IsGifted) or 0) > 0
             or (tonumber(sEntry.G) or 0) > 0 or (tonumber(sEntry.Gifted) or 0) > 0 then
             return true
         end
@@ -893,7 +965,7 @@ function P.isBasicCellGifted(cellKey, sEntry, cell, rawCt, bypassCache)
 
     local nowClk = os.clock()
     local cached = (not bypassCache) and cellKey and P.ST.giftedCache[cellKey]
-    if cached and cached.rawCt == rawCt and cached.cell == cell and (cached.gifted or (nowClk - (cached.at or 0)) < 60) then
+    if cached and cached.rawCt == rawCt and cached.cell == cell and nowClk - (cached.at or 0) < 60 then
         return cached.gifted
     end
 
@@ -917,7 +989,8 @@ function P.isBasicCellGifted(cellKey, sEntry, cell, rawCt, bypassCache)
             for _, d in ipairs(cell:GetDescendants()) do
                 local dn = d.Name:lower()
                 if dn:find("gifted", 1, true) or dn:find("staroutline", 1, true) then
-                    if (d:IsA("SurfaceGui") and d.Enabled)
+                    if ((dn=="gifted" or dn=="isgifted") and d:IsA("ValueBase") and not P.clearMarker(d.Value))
+                        or (d:IsA("SurfaceGui") and d.Enabled)
                         or (d:IsA("UIStroke") and d.Enabled and d.Transparency < 0.9)
                         or ((d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Visible and d.ImageTransparency < 0.9)
                         or (d:IsA("GuiObject") and d.Visible and d.BackgroundTransparency < 0.95)
@@ -952,6 +1025,63 @@ function P.isCellVisuallyUnlocked(cell)
     return not sawPart
 end
 
+-- Neither inventory planning nor final dispatch may infer Basic from a missing live type.
+function P.basicType(raw)
+    if type(raw) ~= "string" then return false end
+    local s = raw:lower():match("^%s*(.-)%s*$")
+    return s == "basic" or s:match("^basic%s*bee$") ~= nil
+end
+
+function P.clearMarker(v)
+    return v == nil or v == false or v == 0 or v == "0"
+        or (type(v) == "string" and v:lower() == "false")
+end
+
+function P.emptyStatsOK(entry)
+    if entry == nil or entry == false then return true end
+    if type(entry) == "string" then return entry == "" or entry == "Empty" or entry == "None" end
+    if type(entry) ~= "table" then return false end
+    for _,k in ipairs({"T","t","Type","BeeType","CellType"}) do
+        local v=entry[k]
+        if v ~= nil and v ~= "" and v ~= "Empty" and v ~= "None" then return false end
+    end
+    for _,k in ipairs({"Gifted","IsGifted","gifted","isGifted","G"}) do
+        if not P.clearMarker(entry[k]) then return false end
+    end
+    return true
+end
+
+function P.basicStatsOK(entry)
+    if entry == nil then return true end -- Some snapshots expose only the live cell.
+    if type(entry) == "string" then return P.basicType(entry) end
+    if type(entry) ~= "table" then return false end
+    for _,k in ipairs({"T","t","Type","BeeType","CellType"}) do
+        if entry[k] ~= nil and not P.basicType(entry[k]) then return false end
+    end
+    for _,k in ipairs({"Gifted","IsGifted","gifted","isGifted","G"}) do
+        local v = entry[k]
+        if not P.clearMarker(v) then return false end
+    end
+    return true
+end
+
+function P.canRollBasic(count, stock)
+    return P.CFG.AUTO_RJ_BASIC_BEES and count >= 1 and type(stock) == "number"
+        and stock >= 1 and stock % 1 == 0
+end
+
+-- Both independent ownership signals must agree when present.
+function P.ownsHive(hive)
+    if not hive or not hive.Parent then return false end
+    local ref = LP:FindFirstChild("Honeycomb")
+    local owner = hive:FindFirstChild("Owner")
+    local linked = ref and ref:IsA("ObjectValue") and ref.Value
+    if linked and linked ~= hive then return false end
+    if owner and owner.Value ~= LP and tostring(owner.Value) ~= LP.Name
+        and tostring(owner.Value) ~= tostring(LP.UserId) then return false end
+    return linked == hive or owner ~= nil
+end
+
 function P.analyzeHive(stats)
     local hive = nil
     local hcRef = LP:FindFirstChild("Honeycomb")
@@ -961,14 +1091,15 @@ function P.analyzeHive(stats)
         if hcs then
             for _, h in ipairs(hcs:GetChildren()) do
                 local owner = h:FindFirstChild("Owner")
-                if owner and (owner.Value == LP or tostring(owner.Value) == LP.Name) then
+                if owner and P.ownsHive(h) then
                     hive = h
                     break
                 end
             end
         end
     end
-    local cellsFolder = hive and hive:FindFirstChild("Cells")
+    if not P.ownsHive(hive) then return nil end
+    local cellsFolder = hive:FindFirstChild("Cells")
     if not cellsFolder then return nil end
 
     local quickFilled = 0
@@ -982,13 +1113,12 @@ function P.analyzeHive(stats)
     local nowClk = os.clock()
     local info = {
         hive = hive, cellsFolder = cellsFolder, totalSlots = 25, filledBees = 0,
-        emptyCell = nil, emptyCells = {}, ungiftedBasicCells = {}, ungiftedFillerCells = {},
-        ungiftedSpeedDupCells = {}, eventOverwriteCells = {}, ownedBees = {},
+        emptyCell = nil, emptyCells = {}, ungiftedBasicCells = {},
+        eventOverwriteCells = {}, ownedBees = {}, rjLeft = P.getItemCount(stats and stats.Eggs,"RoyalJelly"),
         speedBees = 0, hasVicious = false, viciousLevel = 0, viciousCell = nil,
         minBeeLevel = 999, lowestCell = nil,
     }
-    local occupied, visUnlocked = {}, 0
-    local candTotalCount, candUngifted = {}, {}
+    local visUnlocked, seenCells = 0, {}
 
     for _, cell in ipairs(cellsFolder:GetChildren()) do
         local ctObj = cell:FindFirstChild("CellType")
@@ -1006,9 +1136,10 @@ function P.analyzeHive(stats)
 
             if x and y then
                 local cKey = x .. "," .. y
+                if seenCells[cKey] or x%1~=0 or y%1~=0 or x<1 or x>5 or y<1 or y>10 then return nil end
+                seenCells[cKey] = true
                 if isFilled then
                     info.filledBees = info.filledBees + 1
-                    occupied[cKey] = true
                     visUnlocked = visUnlocked + 1
                     local sEntry = P.readStatsCell(stats, x, y, cell.Name)
                     local beeName = P.normalizeBeeName(rawCt)
@@ -1021,25 +1152,18 @@ function P.analyzeHive(stats)
                         if rl and rl >= 1 then lvl, lvlKnown = math.floor(rl), true end
                     end
                     if beeName ~= "" then info.ownedBees[beeName] = true end
-                    local isSpeedCand = P.SPEED_ROLL_CANDIDATES[beeName] == true
-                    local checkGifted = (beeName == "Basic") or (P.FILLER_BEES[beeName] == true) or isSpeedCand
-                    local gifted = checkGifted and P.isBasicCellGifted(cKey, sEntry, cell, rawCt) or false
+                    local basic = P.basicType(rawCt) and P.basicStatsOK(sEntry)
+                    if basic then beeName = "Basic" end
+                    local gifted = basic and P.isBasicCellGifted(cKey, sEntry, cell, rawCt) or false
                     local rec = { x = x, y = y, beeType = beeName, level = lvl, levelKnown = lvlKnown, gifted = gifted, cellObj = cell }
 
                     if P.SPEED_BEES[beeName] then info.speedBees = info.speedBees + 1 end
-                    if isSpeedCand then
-                        candTotalCount[beeName] = (candTotalCount[beeName] or 0) + 1
-                        if not gifted and (P.ST.rjSkipCells[cKey] or 0) <= nowClk then
-                            candUngifted[beeName] = candUngifted[beeName] or {}
-                            table.insert(candUngifted[beeName], rec)
-                        end
-                    end
-                    if beeName == "Basic" and not gifted and (P.ST.rjSkipCells[cKey] or 0) <= nowClk then
+                    if basic and not gifted and (P.ST.rjSkipCells[cKey] or 0) <= nowClk then
+                        rec.basicVerified, rec.statsEntry = true, sEntry
                         info.ungiftedBasicCells[#info.ungiftedBasicCells + 1] = rec
-                        info.eventOverwriteCells[#info.eventOverwriteCells + 1] = rec
-                    elseif P.FILLER_BEES[beeName] and not gifted and (P.ST.rjSkipCells[cKey] or 0) <= nowClk then
-                        info.ungiftedFillerCells[#info.ungiftedFillerCells + 1] = rec
-                        info.eventOverwriteCells[#info.eventOverwriteCells + 1] = rec
+                        if (P.ST.invalidEmptyCells[cKey] or 0) <= nowClk then
+                            info.eventOverwriteCells[#info.eventOverwriteCells + 1] = rec
+                        end
                     end
                     if beeName == "Vicious" then
                         info.hasVicious = true
@@ -1054,8 +1178,9 @@ function P.analyzeHive(stats)
                 elseif not isLocked then
                     if y <= 5 or P.isCellVisuallyUnlocked(cell) then
                         visUnlocked = visUnlocked + 1
-                        if (P.ST.invalidEmptyCells[cKey] or 0) <= nowClk then
-                            info.emptyCells[#info.emptyCells + 1] = { x = x, y = y, cellObj = cell }
+                        local entry = P.readStatsCell(stats,x,y,cell.Name)
+                        if (P.ST.invalidEmptyCells[cKey] or 0) <= nowClk and P.emptyStatsOK(entry) then
+                            info.emptyCells[#info.emptyCells + 1] = { x=x, y=y, cellObj=cell, emptyVerified=true, statsEntry=entry }
                         end
                     end
                 end
@@ -1064,42 +1189,20 @@ function P.analyzeHive(stats)
     end
 
     info.totalSlots = math.min(50, math.max(25, serverMax and math.max(info.filledBees, serverMax) or math.max(info.filledBees, visUnlocked)))
-    if info.filledBees < info.totalSlots and #info.emptyCells == 0 then
-        local maxY = math.ceil(info.totalSlots / 5)
-        for sy = 1, maxY do
-            for sx = 1, 5 do
-                if ((sy - 1) * 5 + sx) <= info.totalSlots then
-                    local cKey = sx .. "," .. sy
-                    if not occupied[cKey] and (P.ST.invalidEmptyCells[cKey] or 0) <= nowClk then
-                        info.emptyCells[#info.emptyCells + 1] = { x = sx, y = sy }
-                    end
-                end
-            end
-        end
-    end
+    -- Do not invent targets for locked, absent or partially replicated cells.
     local function byRowCol(a, b) return (a.y == b.y) and (a.x < b.x) or (a.y < b.y) end
     if info.filledBees < info.totalSlots and #info.emptyCells > 0 then
         table.sort(info.emptyCells, byRowCol)
         info.emptyCell = info.emptyCells[1]
     end
-    -- Collect 3rd+ duplicate ungifted low-value commons/rares for Speed-Bee rolling (keeps >=2 copies!)
-    for bName, list in pairs(candUngifted) do
-        local excess = (candTotalCount[bName] or 0) - 2
-        if excess > 0 then
-            table.sort(list, byRowCol)
-            for idx = 1, math.min(excess, #list) do
-                list[idx].isSpeedDup = true
-                info.ungiftedSpeedDupCells[#info.ungiftedSpeedDupCells + 1] = list[idx]
-            end
-        end
-    end
     if #info.ungiftedBasicCells > 1 then table.sort(info.ungiftedBasicCells, byRowCol) end
-    if #info.ungiftedFillerCells > 1 then table.sort(info.ungiftedFillerCells, byRowCol) end
-    if #info.ungiftedSpeedDupCells > 1 then table.sort(info.ungiftedSpeedDupCells, byRowCol) end
     if #info.eventOverwriteCells > 1 then table.sort(info.eventOverwriteCells, byRowCol) end
     if info.minBeeLevel == 999 then info.minBeeLevel = 1 end
-    if quickFilled ~= info.filledBees or (quickFilled == 0 and visUnlocked < 25) then return nil end
-    if P.ST.lastHiveRef ~= hive then P.clearCycle() end
+    if quickFilled ~= info.filledBees or quickFilled > 50 or (quickFilled == 0 and visUnlocked < 25) then return nil end
+    if P.ST.lastHiveRef ~= hive then
+        P.clearCycle()
+        P.ST.firstHatchSent = nil
+    end
     if info.filledBees > 0 then
         P.ST.firstHatchSent = nil
     end
@@ -1168,7 +1271,7 @@ function P.getSlotCost(nextSlot)
     return math.max(P.SLOT_COSTS[nextSlot] or 2169203229760, P.ST.dynamicSlotCost[nextSlot] or 0)
 end
 
-function P.getBasicEggCost(stats, filledBees)
+function P.eggTier(stats, filledBees)
     local bought = nil
     if type(stats) == "table" then
         bought = tonumber(stats.BasicEggsPurchased or stats.BasicEggsBought)
@@ -1185,11 +1288,57 @@ function P.getBasicEggCost(stats, filledBees)
         local inBag = (type(stats) == "table" and P.getItemCount(stats.Eggs, "Basic")) or 0
         bought = math.max(0, math.floor(tonumber(filledBees) or 0) + inBag - 1)
     end
+    return bought
+end
+
+function P.getBasicEggCost(stats, filledBees)
+    local bought = P.eggTier(stats,filledBees)
     if P.ST.dynamicEggBees ~= bought then
         P.ST.dynamicEggBees, P.ST.dynamicEggCost = bought, 0
     end
     local base = (bought >= 29) and 10000000 or (P.BASIC_EGG_COSTS[bought] or 1000)
     return math.min(10000000, math.max(base, P.ST.dynamicEggCost or 0))
+end
+
+-- Read-only funding ETA. No spending authorization or live hive decisions use this.
+function P.forecast(stats,info,cap,honey,reserve,free)
+    local bees=info.filledBees
+    local slots=math.max(25,info.totalSlots or bees)
+    local cash=honey-(reserve or 0)
+    local bought=P.eggTier(stats,bees)
+    local rate=tonumber(BUS.honeyPerHr) or 0
+    local total,labels=0,{}
+    local nextBee=bees+1
+    for _,target in ipairs({35,40,45,50}) do
+        local value="ok"
+        if bees<target then
+            while nextBee<=target do
+                if nextBee>slots then total=total+P.getSlotCost(nextBee) end
+                if free>0 then
+                    free=free-1
+                else
+                    local price=P.BASIC_EGG_COSTS[bought] or 10000000
+                    if bought==P.ST.dynamicEggBees then price=math.max(price,P.ST.dynamicEggCost or 0) end
+                    total=total+math.min(10000000,price)
+                    bought=bought+1
+                end
+                nextBee=nextBee+1
+            end
+            local deficit=total>0 and math.max(0,total-cash) or 0
+            if deficit==0 then value="0m"
+            elseif rate<=0 then value="--"
+            else
+                local minutes=math.ceil(60*deficit/rate)
+                if minutes<60 then value=minutes.."m"
+                elseif minutes<1440 then value=math.ceil(minutes/60).."h"
+                elseif minutes<1440000 then value=math.ceil(minutes/1440).."d"
+                else value="999d+" end
+            end
+            if target>cap then value=value.."*" end
+        end
+        labels[#labels+1]=target.."="..value
+    end
+    return table.concat(labels," ")
 end
 
 function P.nextEggTier(cur)
@@ -1222,10 +1371,7 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
             pool[#pool + 1] = { Category = c1, Type = "Supreme Saturator", Amount = 1 }
             pool[#pool + 1] = { Category = c2, Type = "Supreme Saturator", Amount = 1 }
         end
-        local idx = P.ST.payloadCursor[itemName] or 1
-        attempts[1] = pool[((idx - 1) % #pool) + 1]
-        attempts[2] = pool[(idx % #pool) + 1]
-        P.ST.payloadCursor[itemName] = ((idx + 1) % #pool) + 1
+        attempts = pool
     elseif slot == "Parachute" then
         attempts = { { Category = "Accessory", Type = itemName }, { Category = "Parachute", Type = itemName } }
     elseif cat == "Container" then
@@ -1237,38 +1383,17 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     end
 
     P.markAction()
-    local locked, poor, lastCat = false, false, nil
-    for i = 1, math.min(2, #attempts) do
-        local pl = attempts[i]
-        if slot ~= "Sprinkler" or P.normStr(pl.Category) ~= "eggs" then
-            lastCat = pl.Category
-            local ok, res = pcall(function() return P.callRemote(itemEvent,"Purchase", pl) end)
-            if ok and res ~= nil then
-                local lr = tostring(res):lower()
-                local negated = lr:find("not ", 1, true) or lr:find("can't", 1, true) or lr:find("cannot", 1, true) or lr:find("need ", 1, true)
-                if res == true or (not negated and (lr:find("already", 1, true) or lr:find("owned", 1, true)
-                    or lr:find("you have", 1, true) or lr:find("purchased", 1, true)
-                    or lr:find("bought", 1, true) or lr:find("equipped", 1, true))) then
-                    if slot == "Sprinkler" then P.ST.workingSprinklerCat = pl.Category end
-                    P.ST.sessionOwned[itemName] = true
-                    P.ST.payloadCursor[itemName] = nil
-                    P.recordSuccess(itemName)
-                    return true
-                elseif lr:find("badge", 1, true) or lr:find("quest", 1, true) or lr:find("master", 1, true) then
-                    locked = true; break
-                elseif lr:find("not enough", 1, true) or lr:find("afford", 1, true) then
-                    poor = true; break
-                end
-            end
-            if i == 1 and #attempts > 1 then
-                task.wait(0.45)
-                if expectedCost and expectedCost > 0 and (beforeHoney - P.getHoney(nil)) >= (expectedCost * 0.75) then break end
-            end
-        end
-    end
-
+    local idx = ((P.ST.payloadCursor[itemName] or 1)-1) % #attempts + 1
+    local pl = attempts[idx]
+    local lastCat = pl.Category
+    P.ST.payloadCursor[itemName] = idx % #attempts + 1
+    local ok,res = pcall(P.callRemote,itemEvent,"Purchase",pl)
+    local lr = ok and type(res)=="string" and res:lower() or ""
+    local locked = lr:find("badge",1,true) or lr:find("quest",1,true) or lr:find("master",1,true)
+    local poor = lr:find("not enough",1,true) or lr:find("afford",1,true)
     task.wait(P.CFG.VERIFY_WAIT)
     local okV, fresh = pcall(function() return P.callRemote(statsEvent) end)
+    if not P.ready() then return false end
     if okV and type(fresh) == "table" and P.hasOwned(fresh, itemName, slot) then
         if slot == "Sprinkler" and lastCat then P.ST.workingSprinklerCat = lastCat end
         P.ST.payloadCursor[itemName] = nil
@@ -1276,7 +1401,9 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
         return true
     end
     if (slot == "Sprinkler" or slot == "Parachute") and expectedCost and expectedCost >= 250000 and beforeHoney >= expectedCost then
-        if (beforeHoney - P.getHoney(okV and fresh or nil)) >= (expectedCost * 0.75) then
+        local live = P.readLocal("Honey")
+        local reported = okV and type(fresh)=="table" and tonumber(fresh.Honey)
+        if ok and res==true and live and reported and beforeHoney-live>=expectedCost and beforeHoney-reported>=expectedCost then
             if slot == "Sprinkler" and lastCat then P.ST.workingSprinklerCat = lastCat end
             P.ST.sessionOwned[itemName] = true
             P.recordSuccess(itemName)
@@ -1287,16 +1414,36 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     return false
 end
 
-function P.buyHiveSlotRemote(itemEvent, statsEvent, currentSlots)
+-- Parse a single explicit total only. Never concatenate slot, deficit and balance numbers.
+function P.quotedCost(reply)
+    if type(reply) ~= "string" then return nil end
+    local line = reply:lower()
+    local raw = line:match("%f[%a]costs?%s*:?%s*(%d[%d,]*)%s+honey%f[%A]")
+    if not raw then return nil end
+    if raw:find(",",1,true) then
+        local head,tail = raw:match("^(%d%d?%d?)(,.*)$")
+        if not head or tail:gsub(",%d%d%d","") ~= "" then return nil end
+    end
+    local amount = tonumber((raw:gsub(",","")))
+    if amount and amount>0 and amount<9007199254740992 then return amount end
+    return nil
+end
+
+function P.canSpend(cost,reserve)
+    local live = P.readLocal("Honey")
+    return live ~= nil and cost > 0 and live >= cost + math.max(0,reserve or 0)
+end
+
+function P.buyHiveSlotRemote(itemEvent, statsEvent, currentSlots, reserve)
     local nextSlot = currentSlots + 1
-    if BUS.isReconnecting or nextSlot > 50 or P.isBackedOff("HiveSlot") or not P.actionReady() then return false end
+    if not P.actionReady() or nextSlot>50 or not P.canSpend(P.getSlotCost(nextSlot),reserve) or P.isBackedOff("HiveSlot") then return false end
     local beforeH = P.getHoney(nil)
     P.markAction()
     local ok, res = pcall(function()
         return P.callRemote(itemEvent,"Purchase", { Category = "HiveSlot", Type = "Hive Slot", Amount = 1 })
     end)
     if ok and type(res) == "string" and (res:lower():find("not enough", 1, true) or res:lower():find("afford", 1, true)) then
-        local d = tonumber(string.gsub(res, "[^%d]", ""))
+        local d = P.quotedCost(res)
         if d and d > beforeH then P.ST.dynamicSlotCost[nextSlot] = d end
         P.recordFail("HiveSlot", 60)
         return false
@@ -1305,7 +1452,9 @@ function P.buyHiveSlotRemote(itemEvent, statsEvent, currentSlots)
     local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
     if okF and type(fresh) == "table" then
         local srvMax = P.getServerMaxSlots(fresh, currentSlots)
-        if (srvMax and srvMax > currentSlots) or (beforeH - P.getHoney(fresh) >= 2500000) then
+        local live = P.readLocal("Honey")
+        local price = P.getSlotCost(nextSlot)
+        if (srvMax and srvMax > currentSlots) or (not srvMax and live and price>0 and beforeH-live>=price) then
             P.ST.dynamicSlotCost[nextSlot] = nil
             P.recordSuccess("HiveSlot")
             P.setHUD("Bought Hive Slot #" .. nextSlot, true)
@@ -1316,15 +1465,45 @@ function P.buyHiveSlotRemote(itemEvent, statsEvent, currentSlots)
     return false
 end
 
-function P.buyBasicEggRemote(itemEvent, statsEvent, beforeEggs, filledBees, expectedCost)
-    if BUS.isReconnecting or P.isBackedOff("BasicEgg") or not P.actionReady() then return false end
+-- Revalidate the slot, inventory, ladder and available Honey after the cooldown.
+function P.chainBasicEgg(itemEvent,statsEvent,oldInfo,remaining,oldReserve)
+    while not P.actionReady() do
+        if not P.ready() then return false end
+        local rem = P.CFG.ACTION_COOLDOWN - (os.clock() - P.ST.lastActionAt)
+        task.wait(math.max(0.05, math.min(0.5, rem)))
+    end
+    if not P.ready() or not P.actionReady() or not itemEvent or not itemEvent.Parent
+        or not statsEvent or not statsEvent.Parent then return false end
+    local ok, fresh = pcall(P.callRemote,statsEvent)
+    if not ok or not P.ready() or type(fresh) ~= "table" or type(fresh.Eggs) ~= "table" then return false end
+    local eggs = fresh.Eggs
+    if P.getItemCount(eggs,"Gold") > 0 or P.getItemCount(eggs,"Silver") > 0
+        or P.getItemCount(eggs,"Basic") > 0 then return false end
+    local good, info = pcall(P.analyzeHive,fresh)
+    if not good or not info or info.hive ~= oldInfo.hive or info.totalSlots <= oldInfo.totalSlots
+        or info.filledBees >= info.totalSlots then return false end
+    for _, name in ipairs(P.EVENT_HATCH_ORDER) do
+        if not info.ownedBees[name] and P.getItemCount(eggs,name)>0 then return false end
+    end
+    local honey = P.readLocal("Honey")
+    if not honey then return false end
+    honey = math.min(honey,tonumber(fresh.Honey) or honey)
+    local _, lock, stall, reserve = P.evaluateLadder(fresh,eggs,info,honey)
+    if lock or info.filledBees >= P.getSlotBracketCap(fresh,stall) then return false end
+    local price = P.getBasicEggCost(fresh,info.filledBees)
+    if not P.ready() or math.min(remaining,honey-math.max(oldReserve,reserve)) < price then return false end
+    return P.buyBasicEggRemote(itemEvent,statsEvent,0,info.filledBees,price,math.max(oldReserve,reserve))
+end
+
+function P.buyBasicEggRemote(itemEvent, statsEvent, beforeEggs, filledBees, expectedCost, reserve)
+    if not P.actionReady() or P.isBackedOff("BasicEgg") or not P.canSpend(expectedCost or 1000,reserve) then return false end
     local beforeH = P.getHoney(nil)
     P.markAction()
     local ok, res = pcall(function()
         return P.callRemote(itemEvent,"Purchase", { Category = "Eggs", Type = "Basic", Amount = 1 })
     end)
     if ok and type(res) == "string" and (res:lower():find("not enough", 1, true) or res:lower():find("afford", 1, true)) then
-        local d = tonumber(string.gsub(res, "[^%d]", ""))
+        local d = P.quotedCost(res)
         P.ST.dynamicEggCost = (d and d > beforeH and d <= 10000000) and d or P.nextEggTier(math.max(expectedCost or 1000, P.ST.dynamicEggCost or 0))
         P.recordFail("BasicEgg", 20)
         return false
@@ -1338,7 +1517,7 @@ function P.buyBasicEggRemote(itemEvent, statsEvent, beforeEggs, filledBees, expe
         P.setHUD("Bought Basic Egg (" .. filledBees .. "B)", true)
         return true
     end
-    if P.getHoney(okF and fresh or nil) >= beforeH and (expectedCost or 1000) < 10000000 then
+    if okF and type(fresh)=="table" and type(fresh.Eggs)=="table" and P.getHoney(fresh) >= beforeH and (expectedCost or 1000) < 10000000 then
         P.ST.dynamicEggCost = P.nextEggTier(math.max(expectedCost or 1000, P.ST.dynamicEggCost or 0))
     end
     P.recordFail("BasicEgg", 25)
@@ -1369,57 +1548,84 @@ end
 -- Count dispatches (including fallback), even if verification times out.
 function P.allowHiveDispatch(info, cell, item, fallback)
     if not P.ready() or not info or not cell or not info.cellsFolder or not info.hive or not info.hive.Parent
-        or info.hive ~= P.ST.lastHiveRef or info.cellsFolder.Parent ~= info.hive
-        or not P.isNearHive(info) or not P.isSafeHiveWindow(info.filledBees, fallback == true) then return false end
+        or info.hive ~= P.ST.lastHiveRef or not P.ownsHive(info.hive) or info.cellsFolder.Parent ~= info.hive
+        or info.hive:FindFirstChild("Cells") ~= info.cellsFolder or info.unverifiedSpend
+        or not P.isNearHive(info) or not P.isSafeHiveWindow(info.filledBees) then return false end
     local st = P.ST
     if info.filledBees > 0 and (st.hiveAttempts or 0) >= math.min(2,P.CFG.HIVE_BURST_MAX) then return false end
     local hum = P.child(LP.Character,"Humanoid")
     if not hum or hum.Health <= 0 then return false end
     local obj = cell.cellObj or P.child(info.cellsFolder,"C"..cell.x..","..cell.y)
-    if not obj or obj.Parent ~= info.cellsFolder then return false end
+    if not obj or obj ~= cell.cellObj or obj.Parent ~= info.cellsFolder
+        or info.cellsFolder:FindFirstChild(obj.Name) ~= obj then return false end
+    local nx,ny = obj.Name:match("(%d+)[,_](%d+)")
+    local function matches(name, fromName, expected)
+        local child,attr = obj:FindFirstChild(name),obj:GetAttribute(name)
+        if child and tonumber(child.Value) ~= expected then return false end
+        if attr ~= nil and tonumber(attr) ~= expected then return false end
+        if fromName and tonumber(fromName) ~= expected then return false end
+        return child ~= nil or attr ~= nil or fromName ~= nil
+    end
+    if not matches("CellX",nx,cell.x) or not matches("CellY",ny,cell.y) then return false end
+    local key = cell.x..","..cell.y
+    if info.filledBees == 0 then
+        -- A delayed replication may have populated a different cell since the original snapshot.
+        for _,candidate in ipairs(info.cellsFolder:GetChildren()) do
+            local ct = candidate:FindFirstChild("CellType")
+            local v = ct and tostring(ct.Value or "") or ""
+            if v~="" and v~="Locked" and v~="None" and v~="Empty" then return false end
+        end
+    end
     local raw = P.readCellTypeNow(info,cell.x,cell.y,obj)
     if raw == nil then return false end
     local function confirmUngiftedLive(cObj, cRaw)
-        local key = cell.x..","..cell.y
-        if P.isBasicCellGifted(key,nil,cObj,cRaw,true) then return false end
-        for _, name in ipairs({"Gifted","IsGifted"}) do
+        if not cell.basicVerified or not P.basicType(cRaw) or not P.basicStatsOK(cell.statsEntry) then return false end
+        if P.isBasicCellGifted(key,cell.statsEntry,cObj,cRaw,true) then return false end
+        for _, name in ipairs({"Gifted","IsGifted","gifted","isGifted","G"}) do
             local value = cObj:GetAttribute(name)
-            if value and value ~= 0 then return false end
+            if not P.clearMarker(value) then return false end
             local marker = cObj:FindFirstChild(name)
             if marker and marker:IsA("ValueBase") then
                 local flag = marker.Value
-                if flag and flag ~= 0 then return false end
+                if not P.clearMarker(flag) then return false end
             end
         end
         return true
     end
     if P.ALLOWED_HATCH_EGGS[item] then
-        if raw == "" or raw == "Empty" then return true end
-        -- Full-Hive Event Egg fallback: ONLY onto confirmed ungifted Basic or Filler bees!
+        if (P.ST.invalidEmptyCells[key] or 0) > os.clock() then return false end
+        if raw == "" or raw == "Empty" then
+            return cell.emptyVerified == true and info.filledBees < info.totalSlots
+                and P.emptyStatsOK(cell.statsEntry)
+        end
+        -- Full hive: the same Basic-only lock applies to Event eggs.
         if P.EVENT_HATCH_EGGS[item] and info.filledBees >= info.totalSlots
             and raw ~= "None" and raw ~= "Locked" and not cell.gifted then
-            local bee = P.normalizeBeeName(raw)
-            if bee == cell.beeType and (bee == "Basic" or P.FILLER_BEES[bee]) then
+            if cell.beeType == "Basic" and P.basicType(raw) then
                 return confirmUngiftedLive(obj, raw)
             end
         end
         return false
     end
     if info.filledBees < 1 or raw == "" or raw == "Empty" or raw == "None" or raw == "Locked" then return false end
-    local bee = P.normalizeBeeName(raw)
+    local bee = P.basicType(raw) and "Basic" or P.normalizeBeeName(raw)
     if bee ~= cell.beeType then return false end
     if item == "Treat" then return true end
-    local okSpeedDup = P.CFG.AUTO_RJ_SPEED_BEES and info.speedBees < 2
-        and P.SPEED_ROLL_CANDIDATES[bee] == true and cell.isSpeedDup == true
-    if item ~= "RoyalJelly" or info.filledBees < 25 or cell.gifted
-        or (bee ~= "Basic" and not P.FILLER_BEES[bee] and not okSpeedDup) then return false end
+    if (P.ST.rjSkipCells[key] or 0) > os.clock() then return false end
+    if item ~= "RoyalJelly" or fallback or bee ~= "Basic" or cell.gifted or not BUS.hiveBurstActive
+        or not P.canRollBasic(info.filledBees, info.rjLeft) then return false end
     return confirmUngiftedLive(obj, raw)
 end
 
 function P.dispatchHive(remote, info, cell, item, qty, fallback)
-    if not remote or not remote.Parent then return false,nil end
+    if not remote or not remote.Parent or type(qty)~="number" or qty<1 or qty%1~=0
+        or (item~="Treat" and qty~=1) or (item=="Treat" and qty>P.CFG.TREAT_BATCH_MAX) then return false,nil end
     local checked, allowed = pcall(P.allowHiveDispatch,info,cell,item,fallback)
     if not checked or not allowed then return false,nil end
+    -- Debit each attempt even if the server reply is lost.
+    if item == "RoyalJelly" then
+        info.rjLeft = math.max(0,(info.rjLeft or 0)-1)
+    end
     local already = BUS.hiveBurstActive
     BUS.hiveBurstActive = true
     if info.filledBees == 0 then
@@ -1434,7 +1640,7 @@ function P.dispatchHive(remote, info, cell, item, qty, fallback)
     return ok,res
 end
 function P.useHiveItem(hatchEvent, statsEvent, hiveInfo, cell, itemType, qty, verifyFn, failKey, inBurst)
-    if BUS.isReconnecting or not (hatchEvent and cell) or P.isBackedOff(failKey) then return false end
+    if not P.ready() or not (hatchEvent and cell and hiveInfo) or hiveInfo.unverifiedSpend or P.isBackedOff(failKey) then return false end
     if not inBurst and not P.actionReady() then return false end
     if not P.isNearHive(hiveInfo) then return false end
     local curBees = (type(hiveInfo) == "table" and tonumber(hiveInfo.filledBees)) or P.ST.lastFilledBees or 0
@@ -1448,24 +1654,31 @@ function P.useHiveItem(hatchEvent, statsEvent, hiveInfo, cell, itemType, qty, ve
     end
 
     P.markAction()
-    local ok1, res1 = P.dispatchHive(hatchEvent,hiveInfo,cell,itemType,qty,false)
-    if not ok1 then return false end
+    local previousAttempts, previousFirst = P.ST.hiveAttempts, P.ST.firstHatchSent
+    local alternate = P.ALLOWED_HATCH_EGGS[itemType] and P.ST.payloadCursor[failKey]==2
+    local ok1, res1 = P.dispatchHive(hatchEvent,hiveInfo,cell,itemType,qty,alternate)
+    if not ok1 then
+        if previousAttempts~=P.ST.hiveAttempts or previousFirst~=P.ST.firstHatchSent then hiveInfo.unverifiedSpend=true end
+        return false
+    end
     if ok1 and tooFar(res1) then return false end
     task.wait((itemType == "Treat") and 0.95 or 0.75)
+    if not P.ready() then return false end
 
     local okVerify, msg = verifyFn(false)
+    if not P.ready() then return false end
     if okVerify then
         P.recordSuccess(failKey)
         if msg then P.setHUD(msg, true) end
         return true
     end
 
+    -- A timeout is ambiguous even for Gold and Silver. Check again without a second spend.
     if P.isNearHive(hiveInfo) and P.ready() then
-        local ok2, res2 = P.dispatchHive(hatchEvent,hiveInfo,cell,itemType,qty,true)
-        if not ok2 then return false end
-        if ok2 and tooFar(res2) then return false end
         task.wait((itemType == "Treat") and 1.0 or 0.85)
+        if not P.ready() then return false end
         local okVerify2, msg2 = verifyFn(true)
+        if not P.ready() then return false end
         if okVerify2 then
             P.recordSuccess(failKey)
             if msg2 then P.setHUD(msg2, true) end
@@ -1473,6 +1686,9 @@ function P.useHiveItem(hatchEvent, statsEvent, hiveInfo, cell, itemType, qty, ve
         end
     end
 
+    hiveInfo.unverifiedSpend = true -- require a fresh stats snapshot before another hive action
+    if P.ALLOWED_HATCH_EGGS[itemType] then P.ST.payloadCursor[failKey]=alternate and 1 or 2 end
+    if curBees == 0 then return false end -- firstHatchSent owns the 10s retry
     if P.isNearHive(hiveInfo) then
         local cKey = cell.x .. "," .. cell.y
         if P.ALLOWED_HATCH_EGGS[itemType] then P.ST.invalidEmptyCells[cKey] = os.clock() + 60
@@ -1484,7 +1700,7 @@ end
 
 function P.hatchEgg(hatchEvent, statsEvent, hiveInfo, targetCell, eggType, beforeBees, inBurst)
     -- Hard safety lock: NEVER hatch Diamond, Mythic, Gifted, Star, or unwhitelisted eggs!
-    if not P.ALLOWED_HATCH_EGGS[eggType] then return false end
+    if not P.ALLOWED_HATCH_EGGS[eggType] or not P.ready() then return false end
     local isEvent = P.EVENT_HATCH_EGGS[eggType] == true
     local preCt = P.readCellTypeNow(hiveInfo, targetCell.x, targetCell.y, targetCell.cellObj)
     local isOverwrite = preCt ~= nil and preCt ~= "" and preCt ~= "Empty" and preCt ~= "Locked" and preCt ~= "None"
@@ -1492,9 +1708,11 @@ function P.hatchEgg(hatchEvent, statsEvent, hiveInfo, targetCell, eggType, befor
     local tag = (eggType == "Basic") and "" or ("[" .. eggType .. "] ")
     local okHatched = P.useHiveItem(hatchEvent, statsEvent, hiveInfo, targetCell, eggType, 1, function(checkStats)
         local ct = P.readCellTypeNow(hiveInfo, targetCell.x, targetCell.y, targetCell.cellObj)
+        if targetCell.cellObj.Parent ~= hiveInfo.cellsFolder or not P.ownsHive(hiveInfo.hive)
+            or hiveInfo.cellsFolder:FindFirstChild(targetCell.cellObj.Name) ~= targetCell.cellObj then return false end
         if ct and ct ~= "" and ct ~= "Empty" and ct ~= "Locked" and ct ~= "None" then
             local newName = P.normalizeBeeName(ct)
-            if not isOverwrite then
+            if not isOverwrite and (not isEvent or newName == eggType) then
                 return true, "Hatched " .. tag .. newName .. " (#" .. (beforeBees + 1) .. ")"
             elseif newName == eggType then
                 P.ST.giftedCache[targetCell.x .. "," .. targetCell.y] = nil
@@ -1503,14 +1721,19 @@ function P.hatchEgg(hatchEvent, statsEvent, hiveInfo, targetCell, eggType, befor
         end
         if checkStats then
             local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
-            local after = P.analyzeHive(okF and fresh or nil)
-            if after and ((not isOverwrite and after.filledBees > beforeBees) or (isEvent and after.ownedBees[eggType])) then
+            if not okF or not P.ready() or type(fresh) ~= "table" then return false end
+            local after = P.analyzeHive(fresh)
+            local live = after and after.cellsFolder == hiveInfo.cellsFolder and targetCell.cellObj.Parent == after.cellsFolder
+                and P.readCellTypeNow(after,targetCell.x,targetCell.y,targetCell.cellObj)
+            if after and after.hive==hiveInfo.hive and P.ready() and live and live~="" and live~="Empty"
+                and live~="Locked" and live~="None" and ((not isEvent and not isOverwrite and after.filledBees > beforeBees)
+                or (isEvent and P.normalizeBeeName(live)==eggType)) then
                 return true, "Hatched " .. (isEvent and (eggType .. " Bee!") or (tag .. "Bee #" .. after.filledBees))
             end
         end
         return false
     end, "Hatch" .. eggType, inBurst)
-    if okHatched and isEvent then
+    if okHatched and isEvent and P.ready() then
         local m = "Hatched " .. eggType .. " Bee!"
         BUS.milestoneMsg = (type(BUS.milestoneMsg) == "string" and #BUS.milestoneMsg > 0) and (BUS.milestoneMsg .. " + " .. m) or m
     end
@@ -1521,64 +1744,21 @@ function P.rjUngiftedBasic(hatchEvent, statsEvent, hiveInfo, basicCell, inBurst)
     if not P.CFG.AUTO_RJ_BASIC_BEES then return false end
     -- Final live safety check right before invoking: MUST be ungifted Basic Bee!
     local preCt = P.readCellTypeNow(hiveInfo, basicCell.x, basicCell.y, basicCell.cellObj)
-    if preCt and (preCt:lower():find("gifted", 1, true) or P.normalizeBeeName(preCt) ~= "Basic") then return false end
+    if not P.basicType(preCt) then return false end
     local cKey = basicCell.x .. "," .. basicCell.y
     if basicCell.gifted or P.isBasicCellGifted(cKey, nil, basicCell.cellObj, preCt, true) then return false end
 
     return P.useHiveItem(hatchEvent, statsEvent, hiveInfo, basicCell, "RoyalJelly", 1, function()
         local post = P.readCellTypeNow(hiveInfo, basicCell.x, basicCell.y, basicCell.cellObj)
-        if post and post ~= "" and post ~= "Empty" and P.normalizeBeeName(post) ~= "Basic" then
+        if post and post ~= "" and post ~= "Empty" and post ~= "Locked" and post ~= "None"
+            and basicCell.cellObj.Parent == hiveInfo.cellsFolder and P.ownsHive(hiveInfo.hive)
+            and hiveInfo.cellsFolder:FindFirstChild(basicCell.cellObj.Name) == basicCell.cellObj and not P.basicType(post)
+            and P.normalizeBeeName(post) ~= "Basic" then
             P.ST.giftedCache[cKey] = nil
             return true, "RJ Basic -> " .. P.normalizeBeeName(post)
         end
         return false
     end, "RJBasic", inBurst)
-end
-
--- Safe Hybrid-Blue Filler Roller (25B+): replaces ONLY ungifted Stubborn/Brave/Fire/Demon
-function P.rjUngiftedFiller(hatchEvent, statsEvent, hiveInfo, fillerCell, inBurst)
-    if not P.CFG.AUTO_RJ_FILLER_BEES then return false end
-    local preCt = P.readCellTypeNow(hiveInfo, fillerCell.x, fillerCell.y, fillerCell.cellObj)
-    local origName = preCt and P.normalizeBeeName(preCt) or fillerCell.beeType
-    if (preCt and preCt:lower():find("gifted", 1, true)) or not P.FILLER_BEES[origName] then return false end
-    local cKey = fillerCell.x .. "," .. fillerCell.y
-    if fillerCell.gifted or P.isBasicCellGifted(cKey, nil, fillerCell.cellObj, preCt, true) then return false end
-
-    return P.useHiveItem(hatchEvent, statsEvent, hiveInfo, fillerCell, "RoyalJelly", 1, function()
-        local post = P.readCellTypeNow(hiveInfo, fillerCell.x, fillerCell.y, fillerCell.cellObj)
-        if post and post ~= "" and post ~= "Empty" then
-            local newName = P.normalizeBeeName(post)
-            if newName ~= origName then
-                P.ST.giftedCache[cKey] = nil
-                return true, "RJ " .. origName .. " -> " .. newName
-            end
-        end
-        return false
-    end, "RJFiller", inBurst)
-end
-
--- Active Speed-Bee Roller (25B+, speedBees < 2): rolls 3rd+ dup ungifted Bomber/Bumble/Cool/Looker/Exhausted
-function P.rjSpeedCandidate(hatchEvent, statsEvent, hiveInfo, candCell, inBurst)
-    if not (P.CFG.AUTO_RJ_SPEED_BEES and hiveInfo and hiveInfo.speedBees < 2 and candCell and candCell.isSpeedDup) then
-        return false
-    end
-    local preCt = P.readCellTypeNow(hiveInfo, candCell.x, candCell.y, candCell.cellObj)
-    local origName = preCt and P.normalizeBeeName(preCt) or candCell.beeType
-    if (preCt and preCt:lower():find("gifted", 1, true)) or not P.SPEED_ROLL_CANDIDATES[origName] then return false end
-    local cKey = candCell.x .. "," .. candCell.y
-    if candCell.gifted or P.isBasicCellGifted(cKey, nil, candCell.cellObj, preCt, true) then return false end
-
-    return P.useHiveItem(hatchEvent, statsEvent, hiveInfo, candCell, "RoyalJelly", 1, function()
-        local post = P.readCellTypeNow(hiveInfo, candCell.x, candCell.y, candCell.cellObj)
-        if post and post ~= "" and post ~= "Empty" then
-            local newName = P.normalizeBeeName(post)
-            if newName ~= origName then
-                P.ST.giftedCache[cKey] = nil
-                return true, "SpdRJ " .. origName .. " -> " .. newName
-            end
-        end
-        return false
-    end, "RJSpeed", inBurst)
 end
 
 -- Auto-Equip Best Owned Gear (checks currently equipped vs highest non-blacklisted owned item in P.TIERS)
@@ -1604,22 +1784,22 @@ function P.runAutoEquipBestGear(itemEvent, statsEvent, stats)
                 local cats = (slot == "Parachute") and { "Accessory", "Parachute" }
                     or ((defaultCat == "Accessory") and { "Accessory" } or { defaultCat, "Accessory" })
                 P.markAction()
-                for i, cat in ipairs(cats) do
-                    local okE, resE = pcall(P.callRemote, itemEvent, "Equip", { Category = cat, Type = bestName })
-                    if okE and resE == true then break end
-                    if i < #cats then task.wait(0.4) end
-                end
+                local key = "Equip:"..bestName
+                local idx = ((P.ST.payloadCursor[key] or 1)-1) % #cats + 1
+                P.ST.payloadCursor[key] = idx % #cats + 1
+                pcall(P.callRemote,itemEvent,"Equip",{Category=cats[idx],Type=bestName})
                 task.wait(1.5)
                 local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
                 if okF and type(fresh) == "table" then
                     local newRank = P.getCurrentlyEquippedInSlot(fresh, slot)
                     if newRank >= bestRank then
-                        P.recordSuccess("Equip:" .. bestName)
+                        P.ST.payloadCursor[key]=idx
+                        P.recordSuccess(key)
                         P.setHUD("Equipped " .. bestName, true)
                         return true
                     end
                 end
-                P.recordFail("Equip:" .. bestName, P.CFG.BACKOFF_MIN_SEC)
+                P.recordFail(key, idx<#cats and P.CFG.CYCLE_INTERVAL or P.CFG.BACKOFF_MIN_SEC)
                 return false
             end
         end
@@ -1641,40 +1821,18 @@ function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads,
     if not (P.ready() and itemEvent and statsEvent) or P.isBackedOff(failKey) or not P.actionReady() then return false end
     local ok0, st0 = pcall(function() return P.callRemote(statsEvent) end)
     local beforeCur = (ok0 and type(st0) == "table") and P.getItemCount(st0.Eggs, currencyName) or 0
-    if beforeCur < expectedCost then return false end
-
+    if not P.ready() or beforeCur < expectedCost or P.hasEventBeeAnywhere(st0,st0.Eggs,hiveInfo,beeName) then return false end
+    local idx = (P.ST.payloadCursor[failKey] or 1)
+    local pType = payloads[idx]
+    if P.isBlacklisted(pType) then return false end
+    P.ST.payloadCursor[failKey] = idx % #payloads + 1
     P.markAction()
-    local bought = false
-    for i = 1, math.min(2, #payloads) do
-        local idx = ((P.ST.payloadCursor[failKey] or 1) + i - 2) % #payloads + 1
-        local pType = payloads[idx]
-        if not P.isBlacklisted(pType) then
-            local ok, res = pcall(function()
-                return P.callRemote(itemEvent, "Purchase", { Category = "Eggs", Type = pType, Amount = 1 })
-            end)
-            if ok and res ~= nil then
-                local lr = tostring(res):lower()
-                local negated = lr:find("not ", 1, true) or lr:find("can't", 1, true) or lr:find("cannot", 1, true) or lr:find("need ", 1, true)
-                if res == true or (not negated and (lr:find("already", 1, true) or lr:find("owned", 1, true)
-                    or lr:find("purchased", 1, true) or lr:find("bought", 1, true))) then
-                    bought = true; break
-                elseif lr:find("not enough", 1, true) or lr:find("afford", 1, true) then
-                    P.recordFail(failKey, 60)
-                    return false
-                end
-            end
-            if i == 1 then task.wait(0.45) end
-        end
-    end
-    P.ST.payloadCursor[failKey] = ((P.ST.payloadCursor[failKey] or 1) % #payloads) + 1
-
+    pcall(P.callRemote,itemEvent,"Purchase",{Category="Eggs",Type=pType,Amount=1})
     task.wait(P.CFG.VERIFY_WAIT)
     local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
     if okF and type(fresh) == "table" and type(fresh.Eggs) == "table" then
         local fEggs = fresh.Eggs
-        local afterCur = P.getItemCount(fEggs, currencyName)
-        if bought or P.getItemCount(fEggs, beeName) > 0 or P.getItemCount(fEggs, beeName .. "BeeJelly") > 0
-            or (beforeCur - afterCur >= expectedCost) then
+        if P.ready() and (P.getItemCount(fEggs,beeName)>0 or P.getItemCount(fEggs,beeName.."BeeJelly")>0) then
             P.ST.sessionOwned["EventBee:" .. beeName] = true
             P.ST.payloadCursor[failKey] = nil
             P.recordSuccess(failKey)
@@ -1685,7 +1843,7 @@ function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads,
             return true
         end
     end
-    P.recordFail(failKey)
+    P.recordFail(failKey, 30)
     return false
 end
 
@@ -1727,32 +1885,30 @@ function P.buySurplusRJRemote(itemEvent, statsEvent, qty, beforeRJ, protectedHon
     local beforeHoney = P.readLocal("Honey")
     if not beforeHoney or beforeHoney - protectedHoney < qty * 1000000 then return false end
     P.markAction()
-    pcall(function() P.callRemote(itemEvent,"Purchase", { Category = "Eggs", Type = "RoyalJelly", Amount = qty }) end)
+    local name = P.ST.payloadCursor.BuyRJ==2 and "Royal Jelly" or "RoyalJelly"
+    pcall(P.callRemote,itemEvent,"Purchase",{Category="Eggs",Type=name,Amount=qty})
     task.wait(P.CFG.VERIFY_WAIT)
     local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
     local afterRJ = (okF and type(fresh) == "table") and P.getItemCount(fresh.Eggs, "RoyalJelly") or beforeRJ
-    -- A missing snapshot or a debit is not proof that a purchase failed.
-    if afterRJ == beforeRJ and P.ready() and okF and type(fresh) == "table"
-        and type(fresh.Eggs) == "table" and P.readLocal("Honey") == beforeHoney
-        and tonumber(fresh.Honey) == beforeHoney then
-        pcall(function() P.callRemote(itemEvent,"Purchase", { Category = "Eggs", Type = "Royal Jelly", Amount = qty }) end)
-        task.wait(2.0)
-        local okF2, fresh2 = pcall(function() return P.callRemote(statsEvent) end)
-        afterRJ = (okF2 and type(fresh2) == "table") and P.getItemCount(fresh2.Eggs, "RoyalJelly") or beforeRJ
+    if not P.ready() then return false end
+    -- An unchanged balance can still be a delayed snapshot. Never replay this order.
+    if okF and type(fresh)=="table" and type(fresh.Eggs)=="table" and afterRJ==beforeRJ
+        and P.readLocal("Honey")==beforeHoney and tonumber(fresh.Honey)==beforeHoney then
+        P.ST.payloadCursor.BuyRJ = name=="RoyalJelly" and 2 or 1
     end
     if afterRJ > beforeRJ then
         P.recordSuccess("BuyRJ")
         P.setHUD("Bought " .. (afterRJ - beforeRJ) .. " RJ (Surplus)", true)
         return true
     end
-    P.recordFail("BuyRJ")
+    P.recordFail("BuyRJ",30)
     return false
 end
 
 function P.feedRegularTreats(hatchEvent, statsEvent, hiveInfo, cell, qty, beforeTreats, label, inBurst)
     return P.useHiveItem(hatchEvent, statsEvent, hiveInfo, cell, "Treat", qty, function()
         local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
-        if okF and type(fresh) == "table" then
+        if okF and type(fresh) == "table" and type(fresh.Eggs) == "table" then
             local afterT = P.getItemCount(fresh.Eggs, "Treat")
             if afterT < beforeTreats then
                 return true, "Fed " .. (beforeTreats - afterT) .. "T -> " .. label
@@ -1843,7 +1999,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             local lockStarter = (filledBees >= 5) and (nextEgg > firstUnowned.cost)
             return nil, (lockStarter and firstUnowned or nil), diamondEggStall,
                 (lockStarter and firstUnowned.cost or 0),
-                firstUnowned.name .. " " .. P.fmtNum(honey) .. "/" .. P.fmtNum(firstUnowned.cost)
+                firstUnowned.name .. " " .. P.fmtNum(honey) .. "/" .. P.fmtNum(firstUnowned.cost), firstUnowned.cost
         end
     end
 
@@ -1857,6 +2013,11 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
     for _, step in ipairs(P.GEAR_LADDER) do
         if not P.isBlacklisted(step.name) and not P.hasOwned(stats, step.name, step.slot) then
             local bypassed = false
+            if step.isDiamondMask and not diamondEggStall and filledBees>=35 and P.isBackedOff(step.name) then
+                if P.hasAllMats(eggs,step.mats) then firstHoneyLock=step end
+                firstLabel=firstLabel or "Diamond Mask retry"
+                break
+            end
             if P.isBackedOff(step.name) or filledBees < (step.minBees or 0) then
                 bypassed = true
             elseif step.isDiamondMask and diamondEggStall then
@@ -1939,6 +2100,15 @@ end
 --====================================================================
 -- 6. AUTO-TREATS (VICIOUS LV12 -> OVERFLOW 10/12/15, RESPECTS RESERVE)
 --====================================================================
+function P.baselineGoal(info)
+    if not P.CFG.AUTO_BASELINE_BEE_LEVEL or info.filledBees < 25
+        or not info.lowestCell or not info.lowestCell.levelKnown then return nil end
+    if info.filledBees >= 35 and info.hasVicious and (not info.viciousCell or not info.viciousCell.levelKnown or info.viciousLevel < 12) then return nil end
+    local goal = info.filledBees >= 40 and 10 or (info.filledBees >= 35 and 9 or 8)
+    if info.lowestCell.level < goal then return goal end
+    return nil
+end
+
 function P.runAutoTreats(itemEvent, hatchEvent, statsEvent, eggs, hiveInfo, honey, slotCap, honeyLocked, reservedHoney, inBurst)
     if not (P.CFG.AUTO_TREATS and itemEvent and hatchEvent) or honeyLocked then return false end
     local availHoney = math.max(0, honey - (reservedHoney or 0))
@@ -1954,8 +2124,17 @@ function P.runAutoTreats(itemEvent, hatchEvent, statsEvent, eggs, hiveInfo, hone
     end
 
     local targetCell, label = nil, nil
+    local baseline = P.baselineGoal(hiveInfo)
     if hiveInfo.filledBees >= 35 and vicKnown and hiveInfo.viciousLevel < 12 then
         targetCell, label = hiveInfo.viciousCell, "Vic Lv" .. hiveInfo.viciousLevel
+    elseif baseline then
+        local nextCost = hiveInfo.totalSlots < slotCap and P.getSlotCost(hiveInfo.totalSlots+1) or 0
+        if hiveInfo.totalSlots < slotCap and nextCost <= 0 then return false end
+        local live = P.readLocal("Honey")
+        if not live then return false end
+        availHoney = math.max(0,math.min(honey,live) - (reservedHoney or 0) - nextCost)
+        targetCell = hiveInfo.lowestCell
+        label = targetCell.beeType.." Lv"..targetCell.level.."->"..baseline
     elseif vicKnown and hiveInfo.viciousLevel >= 12 and hiveInfo.filledBees >= slotCap
         and hiveInfo.lowestCell and hiveInfo.lowestCell.levelKnown then
         local goal = (hiveInfo.minBeeLevel >= 12) and 15 or ((hiveInfo.minBeeLevel >= 10) and 12 or 10)
@@ -2013,9 +2192,10 @@ function P.getBlenderPhase(stats, eggs)
 end
 
 function P.getBlenderReserve(stats, bPhase, ing, recipeKey, dLock)
-    local hasBubble = P.hasOwned(stats, "Bubble Mask", "Hat")
-    local hasCobalt = P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
-    local hasCoco   = P.hasOwned(stats, "Coconut Clogs", "Boots") and P.hasOwned(stats, "Coconut Canister", "Container")
+    local hasBubble = ing == "Blueberry" and P.hasOwned(stats, "Bubble Mask", "Hat")
+    local hasCobalt = ing == "Glitter" and recipeKey == "StarJelly" and P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
+    local hasCoco = ing == "Coconut" and P.hasOwned(stats, "Coconut Clogs", "Boots")
+        and P.hasOwned(stats, "Coconut Canister", "Container")
     local res = 0
     if ing == "Blueberry" then res = hasBubble and 100 or 550
     elseif ing == "Strawberry" or ing == "SunflowerSeed" or ing == "Pineapple" then res = 100
@@ -2035,7 +2215,8 @@ function P.getBlenderReserve(stats, bPhase, ing, recipeKey, dLock)
 end
 
 function P.runBlender(blenderEvent, statsEvent, stats)
-    if BUS.isReconnecting or not (P.CFG.AUTO_BLENDER and blenderEvent and type(stats) == "table") then return false end
+    if not P.ready() or not (P.CFG.AUTO_BLENDER and blenderEvent and blenderEvent.Parent
+        and statsEvent and statsEvent.Parent and type(stats) == "table" and type(stats.Eggs) == "table") then return false end
     local now = os.clock()
     local dueWake = P.ST.blenderDoneAt > 0 and now >= P.ST.blenderDoneAt
     if (not dueWake and (now - P.ST.lastBlenderAt) < P.CFG.BLENDER_INTERVAL) or not P.actionReady() then return false end
@@ -2054,10 +2235,13 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         local done, remSec = false, dur
         if startT > 1000000000 then
             local okT, srvNow = pcall(function() return workspace:GetServerTimeNow() end)
-            if okT and type(srvNow) == "number" and srvNow > 1000000000 then
-                remSec = (startT + dur) - srvNow
-                done = remSec <= 0
+            if not (okT and type(srvNow) == "number" and srvNow > 1000000000 and srvNow < math.huge) then
+                -- Recheck the clock, never restart the full batch timer or claim on a guess.
+                P.ST.blenderDoneAt = now + math.min(15, P.CFG.BLENDER_INTERVAL)
+                return false
             end
+            remSec = (startT + dur) - srvNow
+            done = remSec <= 0
         elseif startT > 0 then
             local pt = tonumber(stats.PlayTime or stats.Playtime or (type(stats.Totals) == "table" and (stats.Totals.Playtime or stats.Totals.PlayTime))) or 0
             if pt > 0 then
@@ -2077,15 +2261,19 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         end
         P.ST.blenderDoneAt = 0
 
+        if not P.ready() then return false end
         P.markAction()
         pcall(P.callRemote, blenderEvent, "StopOrder")
-        P.ST.blenderTrack.key = ""
         task.wait(2.0)
-        local okA, fresh = pcall(function() return P.callRemote(statsEvent) end)
-        if not (okA and type(fresh) == "table") then return true end
-        stats = fresh
-        local b2 = stats.BlenderState or stats.Blender
+        if not P.ready() then return true end
+        local okA, fresh = pcall(P.callRemote,statsEvent)
+        if not P.ready() or not okA or type(fresh) ~= "table" or type(fresh.Eggs) ~= "table" then return true end
+        local b2 = fresh.BlenderState or fresh.Blender
         if type(b2) == "table" and (tonumber(b2.Count or b2.count) or 0) > 0 then return true end
+        -- Yield the remaining cooldown. Next pass rechecks phase and all reserves.
+        P.ST.blenderTrack.key = ""
+        P.ST.blenderDoneAt = math.max(os.clock()+0.1, P.ST.lastActionAt + P.CFG.ACTION_COOLDOWN + 0.01)
+        return true
     else
         P.ST.blenderTrack.key = ""
     end
@@ -2168,24 +2356,34 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         local qty = math.min(deficit, (canMake == math.huge) and 0 or canMake, cap)
         if qty <= 0 then return false end
 
+        -- One placement per snapshot. Alternate spelling only after a fresh planning pass.
+        local track = P.ST.blenderTrack
+        track.names = track.names or {}
+        local recipe = track.names[rKey] or rec.disp
+        if not P.ready() or not P.actionReady() then return false end
         P.markAction()
-        pcall(P.callRemote, blenderEvent, "PlaceOrder", { Recipe = rec.disp, Count = qty })
+        pcall(P.callRemote, blenderEvent, "PlaceOrder", { Recipe = recipe, Count = qty })
         task.wait(P.CFG.VERIFY_WAIT)
-        local okC, f1 = pcall(function() return P.callRemote(statsEvent) end)
-        local bc = (okC and type(f1) == "table") and (f1.BlenderState or f1.Blender) or nil
-        local placed = (type(bc) == "table") and (tonumber(bc.Count or bc.count) or 0) or 0
-        if placed <= 0 and rec.disp ~= rKey then
-            pcall(P.callRemote, blenderEvent, "PlaceOrder", { Recipe = rKey, Count = qty })
-            task.wait(2.0)
-            local okC2, f2 = pcall(function() return P.callRemote(statsEvent) end)
-            local bc2 = (okC2 and type(f2) == "table") and (f2.BlenderState or f2.Blender) or nil
-            placed = (type(bc2) == "table") and (tonumber(bc2.Count or bc2.count) or 0) or 0
-        end
-        if placed > 0 then
+        if not P.ready() then return true end
+        local okC, fresh = pcall(P.callRemote,statsEvent)
+        if not P.ready() then return true end
+        local valid = okC and type(fresh) == "table" and type(fresh.Eggs) == "table"
+        local order = valid and (fresh.BlenderState or fresh.Blender)
+        local placed = type(order) == "table" and tonumber(order.Count or order.count)
+        if placed and placed > 0 then
+            local actual = order.Recipe or order.recipe
+            if actual and P.normStr(actual) ~= P.normStr(rec.disp) and P.normStr(actual) ~= P.normStr(rKey) then
+                return true
+            end
+            local stamp = tonumber(order.StartTime or order.Time or order.time) or 0
+            track.key = stamp .. "|" .. placed .. "|" .. tostring(order.Recipe or "")
+            track.seenAt = os.clock()
             P.recordSuccess("Blend:" .. rKey)
-            P.setHUD("Blend P" .. bPhase .. ": " .. placed .. "x " .. rec.disp, true)
-        else
+            P.setHUD("Blend P" .. bPhase .. ": " .. placed .. "x " .. tostring(order.Recipe or rec.disp), true)
+        elseif valid then
+            if rec.disp ~= rKey then track.names[rKey] = recipe == rec.disp and rKey or rec.disp end
             P.recordFail("Blend:" .. rKey)
+            P.ST.blenderDoneAt = os.clock() + math.min(15, P.CFG.BLENDER_INTERVAL)
         end
         return true
     end
@@ -2300,7 +2498,8 @@ end
 function P.wealthStamp(stats)
     local toys = type(stats) == "table" and stats.ToyTimes
     if type(toys) ~= "table" then return nil end
-    local raw = toys["Wealth Clock"] or toys["WealthClock"]
+    local raw = toys["Wealth Clock"]
+    if raw==nil then raw=toys["WealthClock"] end
     if raw == nil then return 0 end
     local stamp = tonumber(raw)
     if stamp and stamp >= 0 and stamp < math.huge then return stamp end
@@ -2378,9 +2577,38 @@ function P.runWealthClock(toy, statsEvent, stats)
     return true
 end
 
+-- Read-only wake hints. All eligibility checks run again against a fresh stats reply.
+function P.watchHoney(price, current)
+    if type(price) ~= "number" or price <= current then return end
+    local st = P.ST
+    st.wakePrice = math.min(st.wakePrice or price, price)
+end
+
+function P.priceReached()
+    local price = P.ST.wakePrice
+    if not price or not P.ready() or not P.actionReady() then return false end
+    local balance = P.readLocal("Honey")
+    return balance ~= nil and balance >= price
+end
+
+function P.followGear()
+    -- Four consecutive expedited refreshes at most, then a normal snapshot interval.
+    local st = P.ST
+    if (st.quickCount or 0) < 4 then
+        st.quickCount = (st.quickCount or 0) + 1
+        st.gearDue = st.lastActionAt + P.CFG.ACTION_COOLDOWN
+    end
+end
+
 function P.sleepDeadline(interval)
     local now, due = os.clock(), P.ST.nextWealthClockAt
     local deadline = now + interval
+    if P.ST.gearDue then
+        deadline = math.min(deadline, math.max(now + 0.1, P.ST.gearDue + 0.01))
+    end
+    if P.CFG.AUTO_BLENDER and P.ST.blenderDoneAt > now then
+        deadline = math.min(deadline, P.ST.blenderDoneAt)
+    end
     if P.CFG.AUTO_WEALTH_CLOCK and due > now then deadline = math.min(deadline,due) end
     if P.ST.lastFilledBees == 0 and P.ST.firstHatchSent then
         local retry = P.ST.firstHatchSent + 10
@@ -2395,23 +2623,32 @@ end
 pcall(P.initHUD)
 
 task.spawn(function()
-    local events = P.child(ReplicatedStorage,"Events",30)
-    local itemEvent = P.child(events,"ItemPackageEvent",30)
-    local statsEvent = P.child(events,"RetrievePlayerStats",30)
-    local hatchEvent = P.child(events,"ConstructHiveCellFromEgg",10)
-    local blenderEvent = P.child(events,"BlenderCommand")
-    local promoEvent = P.child(events,"PromoCodeEvent",5)
-    local toyEvent = P.child(events,"ToyEvent")
-
-    if not (itemEvent and statsEvent) then
-        P.setHUD("Error: BSS Events missing", true)
-        return
+    -- Rebind only at cycle boundaries. A detached folder invalidates all old handles.
+    local events, itemEvent, statsEvent, hatchEvent, blenderEvent, promoEvent, toyEvent
+    local function bindEvents()
+        local folder = P.child(ReplicatedStorage,"Events")
+        if events ~= folder then
+            events = folder
+            itemEvent, statsEvent, hatchEvent, blenderEvent, promoEvent, toyEvent = nil,nil,nil,nil,nil,nil
+            P.clearCycle()
+        end
+        if not folder then return false end
+        if not itemEvent or itemEvent.Parent ~= folder then itemEvent = P.child(folder,"ItemPackageEvent") end
+        if not statsEvent or statsEvent.Parent ~= folder then statsEvent = P.child(folder,"RetrievePlayerStats") end
+        if not hatchEvent or hatchEvent.Parent ~= folder then hatchEvent = P.child(folder,"ConstructHiveCellFromEgg") end
+        if not blenderEvent or blenderEvent.Parent ~= folder then blenderEvent = P.child(folder,"BlenderCommand") end
+        if not promoEvent or promoEvent.Parent ~= folder then promoEvent = P.child(folder,"PromoCodeEvent") end
+        if not toyEvent or toyEvent.Parent ~= folder then toyEvent = P.child(folder,"ToyEvent") end
+        return itemEvent ~= nil and statsEvent ~= nil
     end
 
     -- Wait passively until Hive is claimed
     local bootStats = nil
     while env.BSS_CUSTOM_PROG_GEN == MY_GEN do
-        if BUS.atlasReady == true and not BUS.isReconnecting then
+        local bound, available = pcall(bindEvents)
+        if not bound or not available then
+            pcall(P.setHUD,"Waiting for BSS Events...",true)
+        elseif P.ready() then
             local ok0, st0 = pcall(function() return P.callRemote(statsEvent) end)
             local okHive, claimed = pcall(P.analyzeHive,ok0 and st0 or nil)
             if okHive and claimed and P.ready() and ok0 and type(st0) == "table" then
@@ -2423,6 +2660,9 @@ task.spawn(function()
         task.wait(5)
     end
 
+    if not promoEvent and bootStats and P.CFG.AUTO_REDEEM_HONEY_CODES then
+        promoEvent = P.child(events,"PromoCodeEvent",5)
+    end
     -- One-time starter Honey codes ONLY on fresh <15B bots
     if P.CFG.AUTO_REDEEM_HONEY_CODES and promoEvent and bootStats then
         local valid, bh = pcall(P.analyzeHive,bootStats)
@@ -2441,7 +2681,14 @@ task.spawn(function()
             P.setHUD("Paused (Reconnecting)...", true)
             task.wait(3)
         else
+            P.ST.wakePrice, P.ST.gearDue = nil, nil
             local okLoop, errLoop = pcall(function()
+                if not bindEvents() then
+                    P.ST.pendingHiveWork, P.ST.idleWakeHoney = false, 0
+                    P.setHUD("Waiting for BSS Events...",true)
+                    return
+                end
+                P.ST.pendingHiveWork, P.ST.idleWakeHoney = false, 0
                 local okS, stats = pcall(function() return P.callRemote(statsEvent) end)
                 if not P.ready() or not (okS and type(stats) == "table" and type(stats.Eggs) == "table")
                     or not P.readLocal("Honey") then
@@ -2461,7 +2708,8 @@ task.spawn(function()
                 P.ST.lastFilledBees = filledBees
                 local safeHiveWin = P.isSafeHiveWindow(filledBees)
 
-                local buyStep, honeyLockStep, diamondEggStall, reservedHoney, activeLabel = P.evaluateLadder(stats, eggs, hiveInfo, honey)
+                P.ST.gearPlan = { stats = stats, ranks = {} }
+                local buyStep, honeyLockStep, diamondEggStall, reservedHoney, activeLabel, starterPrice = P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local honeyLocked = (honeyLockStep ~= nil)
                 local slotCap     = P.getSlotBracketCap(stats, diamondEggStall)
                 local bPhase      = P.getBlenderPhase(stats, eggs)
@@ -2480,7 +2728,6 @@ task.spawn(function()
                 local totalHatchEggs = ownedBasic + usableFreeEggs
                 local ownedRJ     = P.getItemCount(eggs, "RoyalJelly")
                 local ownedTreats = P.getItemCount(eggs, "Treat")
-                local rjReserve   = (filledBees < 35) and 0 or 10
 
                 -- Periodic 21-day cache hygiene (prune expired skip/gifted entries every 10 min)
                 local nowPrune = os.clock()
@@ -2509,16 +2756,12 @@ task.spawn(function()
 
                 local wantHatch    = P.CFG.AUTO_HIVE_SLOTS and filledBees < slotCap
                     and hiveInfo.emptyCell ~= nil and filledBees < hiveInfo.totalSlots and totalHatchEggs > 0
-                local wantRJ       = filledBees >= 25 and P.CFG.AUTO_RJ_BASIC_BEES and (#hiveInfo.ungiftedBasicCells > 0) and (ownedRJ > rjReserve)
-                local wantFillerRJ = P.CFG.AUTO_RJ_FILLER_BEES and (filledBees >= 25)
-                    and (#hiveInfo.ungiftedFillerCells > 0) and (ownedRJ > P.CFG.RJ_ROLL_RESERVE)
-                local wantSpeedRJ  = P.CFG.AUTO_RJ_SPEED_BEES and (filledBees >= 25) and (hiveInfo.speedBees < 2)
-                    and (#hiveInfo.ungiftedSpeedDupCells > 0) and (ownedRJ > P.CFG.RJ_ROLL_RESERVE)
+                local wantRJ = P.canRollBasic(filledBees, ownedRJ) and #hiveInfo.ungiftedBasicCells > 0
                 local wantFeed     = P.CFG.AUTO_TREATS and (not honeyLocked) and (ownedTreats >= P.CFG.TREAT_BATCH_MIN)
-                    and (vicNeeds12 or (hiveInfo.hasVicious and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown
+                    and (vicNeeds12 or P.baselineGoal(hiveInfo) ~= nil or (hiveInfo.hasVicious and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown
                         and hiveInfo.viciousLevel >= 12 and filledBees >= slotCap and hiveInfo.lowestCell
                         and hiveInfo.lowestCell.levelKnown and hiveInfo.lowestCell.level < 15))
-                P.ST.pendingHiveWork = canPlaceEventEgg or wantHatch or wantRJ or wantFillerRJ or wantSpeedRJ or wantFeed
+                P.ST.pendingHiveWork = hatchEvent ~= nil and (canPlaceEventEgg or wantHatch or wantRJ or wantFeed)
 
                 -- Compute exact wake threshold for adaptive idle polling
                 if honeyLocked and honeyLockStep.cost then
@@ -2529,6 +2772,25 @@ task.spawn(function()
                     P.ST.idleWakeHoney = 0
                 end
 
+                -- Arm only below a threshold locally and on the server. Never spin on stale stats.
+                local current = P.readLocal("Honey")
+                if current then
+                    P.watchHoney(P.ST.idleWakeHoney, current)
+                    P.watchHoney(starterPrice, current)
+                    if P.CFG.AUTO_HIVE_SLOTS and not honeyLocked and filledBees < slotCap
+                        and not (vicNeeds12 and hiveInfo.totalSlots >= 40) then
+                        if hiveInfo.emptyCell and filledBees < hiveInfo.totalSlots then
+                            if not pendingEventEgg and ownedGold == 0 and ownedSilver == 0 and totalHatchEggs == 0
+                                and not P.isBackedOff("BasicEgg") then
+                                P.watchHoney(reservedHoney + P.getBasicEggCost(stats,filledBees), current)
+                            end
+                        elseif filledBees == hiveInfo.totalSlots and hiveInfo.totalSlots < slotCap and not P.isBackedOff("HiveSlot") then
+                            P.watchHoney(reservedHoney + P.getSlotCost(hiveInfo.totalSlots+1), current)
+                        end
+                    end
+                end
+
+                P.ST.gearPlan = nil
                 local bState = stats.BlenderState or stats.Blender
                 local bCnt = (type(bState) == "table") and (tonumber(bState.Count or bState.count) or 0) or 0
                 local bTag = (bCnt > 0) and (" | B:" .. bCnt .. "x" .. tostring(bState.Recipe or ""):sub(1, 5)) or ""
@@ -2540,24 +2802,29 @@ task.spawn(function()
                     if nearHive and not safeHiveWin then
                         hTag = P.ST.firstHatchSent and " | Verify egg"
                             or (not P.ST.lastPollen and " | No stats")
-                            or (not P.ST.sawFullBag and " | Wait full")
+                            or (not P.ST.sawFullBag and " | Wait 75%")
                             or ((P.ST.hiveAttempts or 0) >= 2 and " | Next cycle")
                             or " | WaitConv"
                     else
                         local eggTag = pendingEventEgg or (usableGold > 0 and "Gold") or (usableSilver > 0 and "Slv") or "Egg"
                         hTag = (canPlaceEventEgg or wantHatch) and (" | Hive:" .. eggTag .. ds)
-                            or ((wantRJ or wantFillerRJ or wantSpeedRJ) and (" | Hive:RJ" .. ds) or (" | Hive:Feed" .. ds))
+                            or ((wantRJ) and (" | Hive:RJ" .. ds) or (" | Hive:Feed" .. ds))
                     end
                 end
                 local spdTag = (filledBees >= 25 and hiveInfo.speedBees < 2) and (" | Spd:" .. hiveInfo.speedBees .. "/2") or ""
-                local summaryStr = filledBees .. "/" .. slotCap .. "B | " .. activeLabel .. rsvTag .. vicTag .. spdTag .. hTag .. bTag
-                BUS.progSummary = summaryStr
+                local countTag = filledBees > slotCap and (filledBees .. "B | Cap " .. slotCap) or (filledBees .. "/" .. slotCap .. "B")
+                local summaryStr = countTag .. " | " .. activeLabel .. rsvTag .. vicTag .. spdTag .. hTag .. bTag
+                local okEta, eta = pcall(P.forecast, stats, hiveInfo, slotCap, honey, reservedHoney,
+                    totalHatchEggs + pendingEventCount)
+                P.ST.eta = okEta and eta or "--"
+                BUS.progSummary = summaryStr .. " | ETA " .. P.ST.eta
                 P.setHUD(summaryStr)
 
+                local planSeq=P.ST.actionSeq
                 -- PRIORITY 0: Post-Convert Passive Hive Burst (ONLY runs when bag is empty after convert, or 0 bees!)
                 if nearHive and safeHiveWin and P.ST.pendingHiveWork then
                     BUS.hiveBurstActive = true
-                    local burstDone, rjDone, fillerDone, speedDone, evDone = 0, 0, 0, 0, 0
+                    local burstDone, rjDone, evDone = 0, 0, 0
                     local curBees, curGold, curSilver, curBasic, curRJ = filledBees, usableGold, usableSilver, ownedBasic, ownedRJ
                     local usedEmptyIdx, overwrittenKey = 0, nil
                     local okB = pcall(function()
@@ -2589,45 +2856,22 @@ task.spawn(function()
                                         if pickEgg == "Gold" then curGold = curGold - 1
                                         elseif pickEgg == "Silver" then curSilver = curSilver - 1
                                         else curBasic = curBasic - 1 end
-                                        local nct = P.readCellTypeNow(hiveInfo, ec.x, ec.y, ec.cellObj)
-                                        if nct and P.normalizeBeeName(nct) == "Basic" and not P.isBasicCellGifted(ec.x .. "," .. ec.y, nil, ec.cellObj, nct) then
-                                            table.insert(hiveInfo.ungiftedBasicCells, 1, { x = ec.x, y = ec.y, beeType = "Basic", gifted = false, cellObj = ec.cellObj })
-                                        end
+                                        -- Freshly hatched cells wait for the next stats snapshot before any roll.
                                         if filledBees == 0 then break end
                                     else break end
                                 end
                             end
                         end
-                        -- 0C. Safe Auto-RJ ungifted Basic Bees (25B+)
-                        if filledBees >= 25 and P.CFG.AUTO_RJ_BASIC_BEES and (#hiveInfo.ungiftedBasicCells > 0) and (curRJ > rjReserve) then
+                        -- 0C. Only Basics from this snapshot, after a verified conversion.
+                        if wantRJ then
                             for _, bc in ipairs(hiveInfo.ungiftedBasicCells) do
                                 if (bc.x .. "," .. bc.y) ~= overwrittenKey then
-                                    if burstDone >= P.CFG.HIVE_BURST_MAX or curRJ <= rjReserve or not P.isNearHive(hiveInfo) then break end
+                                    if burstDone >= P.CFG.HIVE_BURST_MAX or curRJ < 1 or not P.isNearHive(hiveInfo) then break end
                                     if P.rjUngiftedBasic(hatchEvent, statsEvent, hiveInfo, bc, true) then
                                         burstDone, rjDone, curRJ = burstDone + 1, rjDone + 1, curRJ - 1
-                                    else break end
-                                end
-                            end
-                        end
-                        -- 0D. Safe Hybrid-Blue Filler Roller (Stubborn/Brave/Fire/Demon, >550 RJ)
-                        if wantFillerRJ and burstDone < P.CFG.HIVE_BURST_MAX and (curRJ > P.CFG.RJ_ROLL_RESERVE) then
-                            for _, fc in ipairs(hiveInfo.ungiftedFillerCells) do
-                                if (fc.x .. "," .. fc.y) ~= overwrittenKey then
-                                    if burstDone >= P.CFG.HIVE_BURST_MAX or curRJ <= P.CFG.RJ_ROLL_RESERVE or not P.isNearHive(hiveInfo) then break end
-                                    if P.rjUngiftedFiller(hatchEvent, statsEvent, hiveInfo, fc, true) then
-                                        burstDone, fillerDone, curRJ = burstDone + 1, fillerDone + 1, curRJ - 1
-                                    else break end
-                                end
-                            end
-                        end
-                        -- 0E. Active Speed-Bee Roller (3rd+ dup ungifted Bomber/Bumble/Cool/Looker/Exhausted until 2 Hasty/Ninja)
-                        if wantSpeedRJ and burstDone < P.CFG.HIVE_BURST_MAX and (curRJ > P.CFG.RJ_ROLL_RESERVE) then
-                            for _, sc in ipairs(hiveInfo.ungiftedSpeedDupCells) do
-                                if (sc.x .. "," .. sc.y) ~= overwrittenKey then
-                                    if burstDone >= P.CFG.HIVE_BURST_MAX or curRJ <= P.CFG.RJ_ROLL_RESERVE or not P.isNearHive(hiveInfo) then break end
-                                    if P.rjSpeedCandidate(hatchEvent, statsEvent, hiveInfo, sc, true) then
-                                        burstDone, speedDone, curRJ = burstDone + 1, speedDone + 1, curRJ - 1
-                                    else break end
+                                    elseif hiveInfo.unverifiedSpend or not P.ready() or (P.ST.hiveAttempts or 0) >= 2 then
+                                        break
+                                    end
                                 end
                             end
                         end
@@ -2639,23 +2883,33 @@ task.spawn(function()
                         end
                     end)
                     if env.BSS_CUSTOM_PROG_GEN == MY_GEN then BUS.hiveBurstActive = false end
-                    if okB and burstDone > 0 then
+                    if not okB or hiveInfo.unverifiedSpend then
+                        if filledBees>0 then P.ST.pendingHiveWork=false end
+                        if burstDone > 0 then P.clearCycle() end
+                        return
+                    end
+                    if burstDone > 0 then
                         -- Require a fresh farm+convert cycle before next burst so Atlas immediately leaves Hive to farm!
                         P.clearCycle()
                         local remEggs = curGold + curSilver + curBasic
                         P.ST.pendingHiveWork = (pendingEventCount > evDone)
                             or (remEggs > 0 and curBees < slotCap and curBees < hiveInfo.totalSlots)
-                            or (curBees >= 25 and P.CFG.AUTO_RJ_BASIC_BEES and curRJ > rjReserve and (#hiveInfo.ungiftedBasicCells > rjDone))
-                            or (wantFillerRJ and curRJ > P.CFG.RJ_ROLL_RESERVE and (#hiveInfo.ungiftedFillerCells > fillerDone))
-                            or (wantSpeedRJ and curRJ > P.CFG.RJ_ROLL_RESERVE and (#hiveInfo.ungiftedSpeedDupCells > speedDone))
+                            or (P.canRollBasic(curBees,curRJ) and #hiveInfo.ungiftedBasicCells > rjDone)
                             or wantFeed
                         return
                     end
                 end
 
+                -- Avoid a 0.5s remote polling loop if every candidate is temporarily blocked.
+                if nearHive and safeHiveWin and P.ST.pendingHiveWork then P.ST.pendingHiveWork=false end
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 0.5: Auto-Equip Best Owned Gear (if laggy buy or respawn left old gear equipped)
-                if P.runAutoEquipBestGear(itemEvent, statsEvent, stats) then return end
+                if P.runAutoEquipBestGear(itemEvent, statsEvent, stats) then
+                    P.followGear()
+                    return
+                end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 1: Buy Ready Priority Gear
                 if buyStep then
                     if P.buyGearRemote(itemEvent, statsEvent, buyStep.name, buyStep.cat, buyStep.slot, buyStep.cost) then
@@ -2664,13 +2918,16 @@ task.spawn(function()
                             BUS.milestoneMsg = (type(BUS.milestoneMsg) == "string" and #BUS.milestoneMsg > 0) and (BUS.milestoneMsg .. " + " .. m) or m
                         end
                         P.setHUD("Bought " .. buyStep.name .. "!", true)
+                        P.followGear()
                         return
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 1B: Auto Event Bees (Tabby -> Cobalt -> Festive w/ Earned Tickets; Vicious w/ 250 Stingers)
                 if P.runAutoEventBees(itemEvent, statsEvent, stats, eggs, hiveInfo) then return end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 2: Vicious Lv12 Treats (strictly respects reservedHoney!)
                 if vicNeeds12 and not honeyLocked then
                     if P.runAutoTreats(itemEvent, hatchEvent, statsEvent, eggs, hiveInfo, honey, slotCap, honeyLocked, reservedHoney, false) then
@@ -2678,6 +2935,7 @@ task.spawn(function()
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 3: Hive Slots & Basic Eggs (strictly respects honeyLocked AND reservedHoney for ALL slots!)
                 if P.CFG.AUTO_HIVE_SLOTS and not honeyLocked and filledBees < slotCap then
                     if not (vicNeeds12 and hiveInfo.totalSlots >= 40) then
@@ -2689,7 +2947,7 @@ task.spawn(function()
                             if pendingEventEgg == nil and P.getItemCount(eggs,"Gold") == 0 and P.getItemCount(eggs,"Silver") == 0 and usableFreeEggs == 0 and totalHatchEggs < maxStock then
                                 local eggCost = P.getBasicEggCost(stats, filledBees)
                                 if availHoney >= eggCost then
-                                    if P.buyBasicEggRemote(itemEvent, statsEvent, ownedBasic, filledBees, eggCost) then
+                                    if P.buyBasicEggRemote(itemEvent, statsEvent, ownedBasic, filledBees, eggCost,reservedHoney) then
                                         if P.ready() and P.isNearHive(hiveInfo) and P.isSafeHiveWindow(filledBees) then
                                             BUS.hiveBurstActive = true
                                             task.wait(0.45)
@@ -2702,11 +2960,17 @@ task.spawn(function()
                                     end
                                 end
                             end
-                        elseif hiveInfo.totalSlots < slotCap then
+                        elseif openEmpty == 0 and hiveInfo.totalSlots < slotCap then
                             local slotCost = P.getSlotCost(hiveInfo.totalSlots + 1)
                             if availHoney >= slotCost then
-                                if P.buyHiveSlotRemote(itemEvent, statsEvent, hiveInfo.totalSlots) then
+                                if P.buyHiveSlotRemote(itemEvent, statsEvent, hiveInfo.totalSlots,reservedHoney) then
                                     if totalHatchEggs > 0 then P.ST.pendingHiveWork = true end
+                                    local remaining = availHoney - slotCost
+                                    if not pendingEventEgg and usableFreeEggs == 0 and ownedBasic == 0
+                                        and P.getItemCount(eggs,"Gold") == 0 and P.getItemCount(eggs,"Silver") == 0
+                                        and remaining >= P.getBasicEggCost(stats,filledBees) then
+                                        P.chainBasicEgg(itemEvent,statsEvent,hiveInfo,remaining,reservedHoney)
+                                    end
                                     return
                                 end
                             end
@@ -2714,6 +2978,7 @@ task.spawn(function()
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 4: Side-Track Sprinklers (strictly respects honeyLocked AND reservedHoney!)
                 if P.CFG.BUY_SPRINKLERS and not honeyLocked then
                     local availHoney = math.max(0, honey - reservedHoney)
@@ -2731,6 +2996,7 @@ task.spawn(function()
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 5: Overflow Auto-Treats (respects reservedHoney)
                 if not vicNeeds12 and not honeyLocked then
                     if P.runAutoTreats(itemEvent, hatchEvent, statsEvent, eggs, hiveInfo, honey, slotCap, honeyLocked, reservedHoney, false) then
@@ -2738,6 +3004,7 @@ task.spawn(function()
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 5B: True Surplus-Only Royal Jelly Buyer (strictly above reservedHoney AND next Hive Slot cost!)
                 if P.CFG.AUTO_BUY_SURPLUS_RJ and not honeyLocked and filledBees >= 25 and ownedRJ < P.CFG.RJ_TARGET_STOCK then
                     local slotReserve = (hiveInfo.totalSlots < slotCap) and P.getSlotCost(hiveInfo.totalSlots + 1) or 0
@@ -2752,15 +3019,18 @@ task.spawn(function()
                     end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 6: Phase-Gated Auto-Blender
                 if P.runBlender(blenderEvent, statsEvent, stats) then return end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 6B: Wealth Clock, only after higher priorities yield.
                 if P.CFG.AUTO_WEALTH_CLOCK then
                     if not toyEvent or not toyEvent.Parent then toyEvent = P.child(events,"ToyEvent") end
                     if P.runWealthClock(toyEvent,statsEvent,stats) then return end
                 end
 
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 7: Evergreen No-Group Ticket & Material Codes (Connoisseur, 38217, Bopmaster, Cog, Crawlers, Roof, etc.)
                 if P.CFG.AUTO_REDEEM_TICKET_CODES and promoEvent then
                     P.redeemNextTicketCode(promoEvent, stats)
@@ -2768,6 +3038,8 @@ task.spawn(function()
             end)
 
             if env.BSS_CUSTOM_PROG_GEN == MY_GEN then BUS.hiveBurstActive = false end
+            P.ST.gearPlan = nil
+            if not okLoop or not P.ST.gearDue then P.ST.quickCount = 0 end
             if not okLoop and errLoop then
                 P.setHUD("Err: " .. tostring(errLoop):sub(1, 26), true)
             end
@@ -2781,23 +3053,21 @@ task.spawn(function()
                     if P.isSafeHiveWindow(P.ST.lastFilledBees) and (os.clock() - P.ST.lastActionAt) >= 1.0 and P.isNearHive(P.ST.lastHiveRef) then
                         break
                     end
+                    if P.priceReached() then break end
                 end
             elseif P.ST.idleWakeHoney > 0 and (os.clock() - P.ST.lastBlenderAt) < (P.CFG.BLENDER_INTERVAL - 10) then
                 local dl = P.sleepDeadline(P.CFG.IDLE_CYCLE_INTERVAL)
-                local nowSleep = os.clock()
-                if P.ST.blenderDoneAt > nowSleep and P.ST.blenderDoneAt < dl then
-                    dl = math.max(nowSleep + 1, P.ST.blenderDoneAt)
-                end
                 while env.BSS_CUSTOM_PROG_GEN == MY_GEN and not BUS.isReconnecting and os.clock() < dl do
                     task.wait(math.max(0, math.min(1.5, dl - os.clock())))
                     P.updatePollenTracker()
-                    if P.getHoney(nil) >= P.ST.idleWakeHoney then break end
+                    if P.priceReached() then break end
                 end
             else
                 local dl = P.sleepDeadline(P.CFG.CYCLE_INTERVAL)
                 while env.BSS_CUSTOM_PROG_GEN == MY_GEN and not BUS.isReconnecting and os.clock() < dl do
                     task.wait(math.max(0, math.min(2.5, dl - os.clock())))
                     P.updatePollenTracker()
+                    if P.priceReached() then break end
                 end
             end
         end
