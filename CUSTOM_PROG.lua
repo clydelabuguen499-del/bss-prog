@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.5.2 | atlas_master v7.8 | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.5.3 | atlas_master v7.8 | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -476,6 +476,19 @@ function P.recordFail(key, forceSec)
     end
 end
 
+function P.fullHoney(n)
+    local digits=string.format("%.0f",math.floor(n))
+    return (digits:reverse():gsub("(%d%d%d)","%1,"):reverse():gsub("^,",""))
+end
+
+function P.showHoney(value)
+    local st=P.ST
+    local label=st.honeyLabel
+    if not label or not label.Parent or st.hudCollapsed or st.drawnHoney==value then return end
+    label.Text=value and ("Honey  "..P.fullHoney(value)) or "Honey  --"
+    st.drawnHoney=value
+end
+
 function P.initHUD()
     if not P.CFG.SHOW_STATUS_HUD then return end
     local root = nil
@@ -581,6 +594,25 @@ function P.initHUD()
                 pcall(P.refreshHUDVisual)
             end)
         end)
+        -- Screen-space balance clear of the top-left menu and right settings button.
+        local honey=Instance.new("TextLabel")
+        honey.Name="HoneyBalance"
+        honey.AnchorPoint=Vector2.new(1,0)
+        honey.Position=UDim2.new(1,-74,0,P.CFG.HUD_Y_OFFSET-27)
+        honey.Size=UDim2.new(0,184,0,22)
+        honey.BackgroundColor3=frame.BackgroundColor3
+        honey.BorderSizePixel=0
+        honey.TextColor3=badge.BackgroundColor3
+        honey.Font=Enum.Font.SourceSansSemibold
+        honey.TextSize=14
+        honey.Text="Honey  --"
+        honey.Visible=not P.ST.hudCollapsed
+        honey.Parent=gui
+        local hc=Instance.new("UICorner")
+        hc.CornerRadius=UDim.new(0,7)
+        hc.Parent=honey
+        P.ST.honeyLabel,P.ST.drawnHoney=honey,nil
+        P.showHoney(P.readLocal("Honey"))
         P.ST.hudBadge = badge
         P.ST.drawnPage,P.ST.drawnText,P.ST.drawnMini,P.ST.drawnWarn=nil,nil,nil,nil
         P.ST.hudFrame = frame
@@ -611,6 +643,10 @@ function P.refreshHUDVisual()
     if st.drawnMini~=mini then
         frame.Size=mini and UDim2.new(0,98,0,22) or UDim2.new(1,-16,0,22)
         lbl.Visible=not mini
+        if st.honeyLabel and st.honeyLabel.Parent then
+            st.honeyLabel.Visible=not mini
+            if not mini then P.showHoney(P.readLocal("Honey")) end
+        end
         btn.Text=mini and "+" or "−"
     end
     if st.drawnWarn~=warning then
@@ -2200,6 +2236,7 @@ function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
         if needEgg then keep=keep+P.getBasicEggCost(stats,count) end
     end
     local hat=P.PROPELLER
+    if count>=hat.minBees and count<25 then info.hatBudget=keep+hat.cost end
     if honey>=keep+hat.cost and P.hatEligible(stats,info)
         and not (step and step.slot=="Hat")
         and (count<25 or not step or P.hasAllMats(eggs,hat.mats,step.mats)) then
@@ -2225,6 +2262,20 @@ function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
             end
         end
     end
+end
+
+-- Read-only, uses the exact optional purchase budget from this snapshot.
+function P.hatHint(stats,info,honey,planned)
+    local hat=P.PROPELLER
+    if not P.CFG.AUTO_PROPELLER_HAT or not info.hatBudget or info.guardCountIncomplete
+        or not P.hasOwned(stats,"Honey Dipper","Collector") or not P.hasOwned(stats,"Port-O-Hive","Container")
+        or P.hasOwned(stats,hat.name,hat.slot) or P.getEquippedRankInSlot(stats,"Hat")>=2 then return nil end
+    if planned==hat then return "Propeller Hat ready" end
+    if P.isBackedOff(hat.name) then return "Propeller Hat retry" end
+    if not P.hasAllMats(stats.Eggs,hat.mats) then
+        return "Propeller | "..P.getTopBottleneck(stats.Eggs,hat.mats)
+    end
+    if honey<info.hatBudget then return "Propeller | Need "..P.fullHoney(info.hatBudget) end
 end
 
 function P.getMatsProgress(eggs, mats, extraLock)
@@ -3263,9 +3314,16 @@ end
 
 function P.priceReached()
     local price = P.ST.wakePrice
-    if not price or not P.ready() or not P.actionReady() then return false end
-    local balance = P.readLocal("Honey")
-    return balance ~= nil and balance >= price
+    local st=P.ST
+    local draw=st.honeyLabel and not st.hudCollapsed and os.clock()>=(st.nextBalanceDraw or 0)
+    local watch=price and P.actionReady()
+    if not draw and not watch then return false end
+    local balance=P.readLocal("Honey")
+    if draw then
+        st.nextBalanceDraw=os.clock()+1
+        pcall(P.showHoney,balance)
+    end
+    return watch and balance~=nil and balance>=price or false
 end
 
 function P.followGear()
@@ -3467,6 +3525,7 @@ task.spawn(function()
 
                 -- Arm only below a threshold locally and on the server. Never spin on stale stats.
                 local current = P.readLocal("Honey")
+                pcall(P.showHoney,current)
                 if current then
                     P.watchHoney(P.ST.idleWakeHoney, current)
                     P.watchHoney(starterPrice, current)
@@ -3515,7 +3574,11 @@ task.spawn(function()
                 end
                 local warning=P.watchProgress(hiveInfo,activeLabel,diamondEggStall,honeyLockStep)
                 BUS.progSummary = summaryStr .. warning .. " | " .. P.ST.rjStatus .. " | Seen=" .. observedAt .. " | ETA " .. P.ST.eta
-                P.setHUD(summaryStr)
+                local hint
+                if filledBees<25 and activeLabel=="Hive "..filledBees.."/25B" then
+                    hint=P.hatHint(stats,hiveInfo,honey,guard)
+                end
+                P.setHUD(hint and (countTag.." | "..hint..hTag) or summaryStr)
                 if P.ST.view==2 or P.ST.view==3 or P.ST.view==5 then pcall(P.refreshHUDVisual) end
 
                 local planSeq=P.ST.actionSeq
