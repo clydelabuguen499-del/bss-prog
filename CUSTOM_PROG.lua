@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.0.1 | atlas_master v7.7.1 | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.1.1 | atlas_master v7.7.1 | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -8,6 +8,7 @@
 local P = {}
 
 P.CFG = {
+    AUTO_GUARDS              = true, -- Optional early guards and catch-up
     CYCLE_INTERVAL           = 15,    -- Base server snapshot interval (s)
     IDLE_CYCLE_INTERVAL      = 35,    -- Extended sleep when strictly saving Honey & idle
     ACTION_COOLDOWN          = 4,     -- Min seconds between remote actions
@@ -33,7 +34,7 @@ P.CFG = {
     AUTO_HIVE_SLOTS          = true,  -- Pure-remote Hive Slots (1-50) & Egg fill
     USE_SILVER_GOLD_EGGS     = true,  -- Hatch Gold/Silver Eggs first before buying Basic Eggs (NEVER Diamond Egg!)
     AUTO_EVENT_BEES          = true,  -- Sequential Ticket Tent (Tabby -> Cobalt -> Festive) + Vicious (250 Stingers)
-    RESERVE_STINGERS_FOR_VICIOUS = true, -- Protect 250 Stingers from Guards while Vicious Bee is unowned
+    RESERVE_STINGERS_FOR_VICIOUS = true, -- Protect 250 Stingers from Cobalt/Crimson while Vicious Bee is unowned
     AUTO_EQUIP_BEST_GEAR     = true,  -- Re-equip higher-tier owned gear if respawn/lag left old gear equipped
     AUTO_RJ_BASIC_BEES       = true,  -- Safe Auto-RJ ONLY on confirmed ungifted Basic Bees
     AUTO_BUY_SURPLUS_RJ      = true,  -- Surplus-only RJ buyer (25B+, strictly above reservedHoney)
@@ -161,6 +162,18 @@ P.ST = {
 --====================================================================
 -- 1. STATIC TABLES: BLACKLIST, TIERS, LADDER, COSTS, RECIPES & CODES
 --====================================================================
+-- Purchase only. Already owned higher guards remain eligible for equip.
+P.SKIP_GUARD = { braveguard=true, bomberguard=true, blueguard=true, redguard=true,
+    buckoguard=true, rileyguard=true }
+P.GUARDS = {
+    {name="Elite Blue Guard",slot="LeftGuard",minBees=20,cost=5000000,requires="Honey Dipper",
+        mats={BlueExtract=3,Blueberry=50,RoyalJelly=5,MoonCharm=15}},
+    {name="Elite Red Guard",slot="RightGuard",minBees=22,cost=5000000,requires="Honey Dipper",
+        mats={RedExtract=3,Strawberry=50,RoyalJelly=5,Stinger=5}},
+    {name="Hasty Guard",slot="LeftGuard",minBees=10,cost=300000,requires="Compressor",mats={MoonCharm=5}},
+    {name="Looker Guard",slot="RightGuard",minBees=15,cost=300000,requires="Electro-Magnet",mats={SunflowerSeed=25}},
+}
+
 P.HARD_BLACKLIST = {
     ["Golden Rake"] = true, ["Spark Staff"] = true, ["Honeycomb Belt"] = true,
     ["Petal Wand"]  = true, ["Honey Mask"]  = true, ["Fire Mask"]      = true,
@@ -237,8 +250,9 @@ P.TIERS = {
         ["Basic Boots"] = 1, ["Hiking Boots"] = 2, ["Beekeeper's Boots"] = 3,
         ["Coconut Clogs"] = 4, ["Gummy Boots"] = 5,
     },
-    LeftGuard  = { ["Blue Guard"] = 1, ["Elite Blue Guard"] = 2, ["Bucko Guard"] = 3, ["Cobalt Guard"] = 4 },
-    RightGuard = { ["Red Guard"]  = 1, ["Elite Red Guard"]  = 2, ["Riley Guard"] = 3, ["Crimson Guard"] = 4 },
+    -- Internal progression groups. Identify both shoulders by item name.
+    LeftGuard  = { ["Hasty Guard"] = 0.5, ["Blue Guard"] = 1, ["Elite Blue Guard"] = 2, ["Bucko Guard"] = 3, ["Cobalt Guard"] = 4 },
+    RightGuard = { ["Looker Guard"] = 0.5, ["Red Guard"]  = 1, ["Elite Red Guard"]  = 2, ["Riley Guard"] = 3, ["Crimson Guard"] = 4 },
     Parachute  = { ["Parachute"]  = 1, ["Glider"] = 2 },
     Sprinkler  = {
         ["Basic Sprinkler"] = 1, ["Silver Soakers"] = 2, ["Golden Gushers"] = 3,
@@ -419,7 +433,7 @@ function P.callRemote(remote, ...)
     if not P.ready() or not remote or not remote.Parent then return nil end
     local action, payload = ...
     if action == "Purchase" and (type(payload) ~= "table"
-        or P.isBlacklisted(payload.Type) or P.isBlacklisted(payload.Category)) then return nil end
+        or P.isBlacklisted(payload.Type) or P.isBlacklisted(payload.Category) or P.SKIP_GUARD[P.normStr(payload.Type)]) then return nil end
     if remote:IsA("RemoteFunction") then
         local reply = remote:InvokeServer(...)
         if P.ready() and remote.Parent then return reply end
@@ -534,7 +548,7 @@ function P.initHUD()
         pcall(function()
             lbl.Activated:Connect(function()
                 if env.BSS_CUSTOM_PROG_GEN ~= MY_GEN then return end
-                P.ST.view = ((P.ST.view or 0)+1)%4
+                P.ST.view = ((P.ST.view or 0)+1)%5
                 pcall(P.refreshHUDVisual)
             end)
         end)
@@ -557,6 +571,7 @@ function P.refreshHUDVisual()
         if st.view == 1 then lbl.Text = "ETA "..(st.eta or "Waiting...")
         elseif st.view == 2 then lbl.Text = st.rjStatus or "RJ | Waiting for hive"
         elseif st.view == 3 then lbl.Text = st.watchText or "Progress | Waiting"
+        elseif st.view == 4 then lbl.Text = st.blendText or "Blend | Waiting"
         else lbl.Text = (st.blocked and "! " or "PROG: ") .. st.lastHudText end
         btn.Text = "[-]"
     end
@@ -790,7 +805,15 @@ function P.getCurrentlyEquippedInSlot(stats, slot)
         elseif slot == "Parachute" then chk(stats.EquippedParachute); chk(stats.Parachute); chk(stats.Glider); scanTbl(stats.EquippedParachutes)
         elseif slot == "Sprinkler" then chk(stats.EquippedSprinkler); chk(stats.Sprinkler); scanTbl(stats.EquippedSprinklers)
         else
+            if slot=="LeftGuard" or slot=="RightGuard" then
+                chk(stats.LeftGuard); chk(stats.RightGuard); chk(stats.EquippedLeftGuard); chk(stats.EquippedRightGuard)
+            end
             scanTbl(stats.EquippedAccessories)
+            if (slot=="LeftGuard" or slot=="RightGuard") and type(stats.EquippedAccessories)=="table" then
+                for _,group in pairs(stats.EquippedAccessories) do
+                    if type(group)=="table" then scanTbl(group) end
+                end
+            end
         end
     end
     local char = LP.Character
@@ -807,9 +830,14 @@ function P.getEquippedRankInSlot(stats, slot)
     if not tierMap then return 0 end
     local best = 0
     local function chk(n)
-        if type(n) == "string" and tierMap[n] and tierMap[n] > best then best = tierMap[n] end
+        if type(n) ~= "string" then return end
+        local name = tierMap[n] and n or P.tierNames[slot][string.gsub(string.lower(n),"[^%w]","")]
+        if name and tierMap[name] > best then best = tierMap[name] end
     end
     if type(stats) == "table" then
+        if slot=="LeftGuard" or slot=="RightGuard" then
+            chk(stats.LeftGuard); chk(stats.RightGuard); chk(stats.EquippedLeftGuard); chk(stats.EquippedRightGuard)
+        end
         local ea = stats.EquippedAccessories or stats.Accessories
         if slot == "Collector" then chk(stats.Collector); chk(stats.EquippedCollector)
         elseif slot == "Container" then chk(stats.EquippedBackpack); chk(stats.Backpack); chk(stats.Container); chk(stats.EquippedContainer)
@@ -857,7 +885,18 @@ end
 
 function P.readOwned(stats, itemName, slot)
     if P.ST.sessionOwned[itemName] then return true end
+    if slot=="LeftGuard" or slot=="RightGuard" then
+        local tiers=P.TIERS[slot]
+        for name,rank in pairs(tiers) do
+            if P.ST.sessionOwned[name] and rank>(tiers[itemName] or math.huge) then return true end
+        end
+    end
     if type(stats) ~= "table" then return false end
+    if not slot and (P.TIERS.LeftGuard[itemName] or P.TIERS.RightGuard[itemName]) then
+        for _,key in ipairs({"LeftGuard","RightGuard","EquippedLeftGuard","EquippedRightGuard"}) do
+            if type(stats[key])=="string" and P.normStr(stats[key])==P.normStr(itemName) then return true end
+        end
+    end
     local noSpace = string.gsub(itemName, "%s+", "")
     local altName = (itemName == "The Supreme Saturator") and "Supreme Saturator" or nil
     local altNS   = altName and string.gsub(altName, "%s+", "") or nil
@@ -886,7 +925,7 @@ function P.readOwned(stats, itemName, slot)
                 rank = P.getEquippedRankInSlot(stats, slot)
                 if ranks then ranks[slot] = rank end
             end
-            if rank > tr then return true end
+            if rank > tr or ((slot=="LeftGuard" or slot=="RightGuard") and rank==tr) then return true end
         end
     end
 
@@ -1368,7 +1407,7 @@ function P.nextEggTier(cur)
 end
 
 function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCost)
-    if not P.ready() or P.isBlacklisted(itemName) or P.isBackedOff(itemName) or not P.actionReady() then
+    if not P.ready() or P.isBlacklisted(itemName) or P.SKIP_GUARD[P.normStr(itemName)] or P.isBackedOff(itemName) or not P.actionReady() then
         return false
     end
     local beforeHoney = P.getHoney(nil)
@@ -1413,6 +1452,9 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     local okV, fresh = pcall(function() return P.callRemote(statsEvent) end)
     if not P.ready() then return false end
     if okV and type(fresh) == "table" and P.hasOwned(fresh, itemName, slot) then
+        if (slot=="LeftGuard" or slot=="RightGuard") and P.readOwned(fresh,itemName,nil) then
+            P.ST.sessionOwned[itemName]=true
+        end
         if slot == "Sprinkler" and lastCat then P.ST.workingSprinklerCat = lastCat end
         P.ST.payloadCursor[itemName] = nil
         P.ST.progress=nil
@@ -1845,15 +1887,19 @@ function P.runAutoEquipBestGear(itemEvent, statsEvent, stats)
         local tierMap = P.TIERS[slot]
         if tierMap then
             local curRank = P.getCurrentlyEquippedInSlot(stats, slot)
+            local isGuard=slot=="LeftGuard" or slot=="RightGuard"
+            -- Use the same normalized, bounded ownership scan as the purchase planner.
+            -- Do not fall back to a lower guard while the best one is in backoff.
+            local ownedRank=isGuard and P.getEquippedRankInSlot(stats,slot) or 0
             local bestRank, bestName = curRank, nil
             for itemName, rank in pairs(tierMap) do
                 if rank > bestRank and not P.isBlacklisted(itemName)
-                    and P.hasOwned(stats, itemName, nil)
-                    and not P.isBackedOff("Equip:" .. itemName) then
+                    and ((isGuard and (rank==ownedRank or P.ST.sessionOwned[itemName]))
+                        or (not isGuard and P.hasOwned(stats,itemName,nil) and not P.isBackedOff("Equip:"..itemName))) then
                     bestRank, bestName = rank, itemName
                 end
             end
-            if bestName and bestRank > curRank then
+            if bestName and bestRank > curRank and not P.isBackedOff("Equip:"..bestName) then
                 local cats = (slot == "Parachute") and { "Accessory", "Parachute" }
                     or ((defaultCat == "Accessory") and { "Accessory" } or { defaultCat, "Accessory" })
                 P.markAction()
@@ -2000,6 +2046,40 @@ function P.hasAllMats(eggs, mats, extraLock)
         if P.getItemCount(eggs, mat) < (req + ((extraLock and extraLock[mat]) or 0)) then return false end
     end
     return true
+end
+
+-- Non-yielding plan. Never displace a hard lock, funded late gear, slot or egg.
+function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
+    local count=info.filledBees
+    if not P.CFG.AUTO_GUARDS or count<10 or locked or type(stats.Eggs)~="table"
+        or (step and step.phase~=1) then return nil end
+    local eggs=stats.Eggs
+    local diamond=count>=35 and not P.hasOwned(stats,"Diamond Mask","Hat")
+    local keep=math.max(reserved,step and step.cost or 0,diamond and P.DIAMOND_LOCK.Honey or 0)
+    if count<cap then
+        if info.totalSlots<cap then keep=keep+P.getSlotCost(info.totalSlots+1) end
+        if needEgg then keep=keep+P.getBasicEggCost(stats,count) end
+    end
+    if honey<keep+300000 then return nil end
+    local blocked={}
+    for _,g in ipairs(P.GUARDS) do
+        if count>=g.minBees and not blocked[g.slot] then
+            if P.hasOwned(stats,g.name,g.slot) then
+                blocked[g.slot]=true
+            elseif P.hasOwned(stats,g.requires,g.requires=="Compressor" and "Container" or "Collector")
+                and P.hasAllMats(eggs,g.mats,diamond and P.DIAMOND_LOCK or nil) then
+                -- Hold the cheaper fallback while an Elite is funded or retrying.
+                blocked[g.slot]=true
+                local stingers=P.getItemCount(eggs,"Stinger")
+                local saveVicious=g.mats.Stinger and stingers>=P.EVENT_VICIOUS.cost
+                    and stingers<P.EVENT_VICIOUS.cost+g.mats.Stinger
+                    and not P.hasEventBeeAnywhere(stats,eggs,info,"Vicious")
+                if not saveVicious and honey>=keep+g.cost and not P.isBackedOff(g.name) then
+                    return g,keep
+                end
+            end
+        end
+    end
 end
 
 function P.getMatsProgress(eggs, mats, extraLock)
@@ -2289,70 +2369,203 @@ function P.getBlenderReserve(stats, bPhase, ing, recipeKey, dLock)
     return res
 end
 
+-- One scheduler and one outstanding transaction. A successful pcall is not a receipt.
+function P.blendStatus(msg)
+    local st=P.ST
+    st.blendText="Blend | "..msg
+    if st.view==4 then pcall(P.refreshHUDVisual) end
+end
+
+P.blendKeys={}
+for key,recipe in pairs(P.RECIPES) do
+    P.blendKeys[P.normStr(key)]=key
+    P.blendKeys[P.normStr(recipe.disp)]=key
+    for _,alias in ipairs(P.ITEM_ALIASES[key] or {}) do P.blendKeys[P.normStr(alias)]=key end
+end
+
+function P.blendRead(stats)
+    if type(stats)~="table" or type(stats.Eggs)~="table" then return nil end
+    local b=stats.BlenderState
+    local alt=stats.Blender
+    if type(alt)=="table" and (not b or (type(b)=="table" and
+        (tonumber(b.Count or b.count) or 0)==0 and (tonumber(alt.Count or alt.count) or 0)>0)) then b=alt end
+    if b==nil then b=alt end
+    if b==nil or b==false then return 0 end
+    if type(b)~="table" then return nil end
+    local count=tonumber(b.Count or b.count)
+    if not count and next(b)==nil then return 0 end
+    if not count or count<0 or count%1~=0 then return nil end
+    if count==0 then return 0,b end
+    local name=b.Recipe or b.recipe
+    if type(name)~="string" or name=="" then return nil end
+    local key=P.blendKeys[P.normStr(name)]
+    local stamp=tonumber(b.StartTime or b.Time or b.time or b.startTime) or 0
+    if stamp>=1000000000000 then stamp=stamp/1000 end
+    if stamp<0 or not (stamp<math.huge) then return nil end
+    return count,b,key or name,stamp
+end
+
+function P.blendRemain(stats,b,count,stamp,seen)
+    local finish=tonumber(b.EndTime or b.FinishTime or b.endTime or b.finishTime)
+    if finish and finish>=1000000000000 then finish=finish/1000 end
+    if finish and not (finish>0 and finish<math.huge) then finish=nil end
+    if finish and stamp>0 and ((finish>=1e9)~=(stamp>=1e9) or finish<=stamp) then finish=nil end
+    local due=finish or (stamp>0 and stamp+count*300+15)
+    if due and due>=1e9 then
+        local ok,t=pcall(function() return workspace and workspace:GetServerTimeNow() end)
+        if not ok or type(t)~="number" or not (t>=1e9 and t<math.huge) then return nil end
+        return due-t
+    end
+    if due then
+        local pt=tonumber(stats.PlayTime or stats.Playtime or (type(stats.Totals)=="table" and (stats.Totals.PlayTime or stats.Totals.Playtime)))
+        if pt and pt>0 and pt<math.huge and pt>=stamp then return due-pt end
+        if finish then return nil end
+    end
+    -- Preserve the conservative full-duration fallback when no comparable clock is exposed.
+    return count*300+15-(os.clock()-seen)
+end
+
+function P.blendWait(seconds,msg)
+    P.ST.blenderDoneAt=os.clock()+math.max(0.1,seconds)
+    P.blendStatus(msg)
+end
+
+function P.blendCheck(stats)
+    local st=P.ST
+    local tr=st.blenderTrack
+    local now=os.clock()
+    local count,b,key,stamp=P.blendRead(stats)
+    if not count then P.blendWait(15,"Waiting for stats"); return false end
+    local id=count>0 and (stamp.."|"..count.."|"..key) or ""
+    local tx=tr.pending
+    if tx then
+        if tx.place then
+            if count>0 then
+                tr.pending=nil
+                if key==tx.key then
+                    P.recordSuccess("Blend:"..key)
+                    P.setHUD("Blend P"..tx.phase..": "..count.."x "..key,true)
+                end
+            else
+                if now<tx.retry then P.blendWait(tx.retry-now,"Verify order "..tx.key); return false end
+                -- A late order may already have consumed ingredients. Do not immediately resend.
+                tr.pending=nil
+                local rec=P.RECIPES[tx.key]
+                if rec.disp~=tx.key then tr.names[tx.key]=tx.name==rec.disp and tx.key or rec.disp end
+                P.recordFail("Blend:"..tx.key)
+                P.blendWait(P.CFG.BLENDER_INTERVAL,"Order unverified "..tx.key)
+                tr.hold=st.blenderDoneAt
+                return false
+            end
+        else
+            local gain=P.getItemCount(stats.Eggs,tx.key)-tx.before
+            if count>0 and id~=tx.id then
+                -- Another batch is visible. Never stop it as a retry for the old one.
+                tr.pending=nil
+            elseif count==0 then
+                if tx.credited or gain>=tx.qty then
+                    tr.pending,tr.key,tr.nextOrder=nil,"",true
+                    P.blendWait(st.lastActionAt+P.CFG.ACTION_COOLDOWN+0.05-now,"Claimed +"..tx.qty.." "..tx.key)
+                    return true
+                end
+                -- Order disappeared first. Read inventory again without another StopOrder.
+                tx.emptyAt=tx.emptyAt or now
+                if now-tx.emptyAt<45 then
+                    P.blendWait(6,"Verify mats "..tx.key)
+                    return false
+                end
+                -- Stats may reflect spending or a manual clear. Resume only on repeated idle snapshots.
+                tr.pending,tr.key=nil,""
+                tr.hold=now+P.CFG.BLENDER_INTERVAL
+                P.blendWait(P.CFG.BLENDER_INTERVAL,"Idle | gain unverified")
+                return false
+            else
+                tx.emptyAt=nil
+                if gain>=tx.qty then tx.credited=true end
+                if tx.credited then P.blendWait(15,"Mats up | sync order"); return false end
+                if now<tx.retry then P.blendWait(tx.retry-now,"Retry "..tx.key.." "..math.ceil(tx.retry-now).."s"); return false end
+            end
+        end
+    end
+    if count==0 then
+        if tr.key~="" then
+            tr.key=""
+            tr.hold=now+6
+            P.blendWait(6,"Confirm idle")
+            return false
+        end
+        return not tr.hold or now>=tr.hold
+    end
+    tr.hold,tr.nextOrder=nil,nil
+    if tr.key~=id then tr.key,tr.seenAt=id,now end
+    local rem=P.blendRemain(stats,b,count,stamp,tr.seenAt)
+    if not rem then P.blendWait(15,"Clock unavailable"); return false end
+    if rem>0 then
+        P.blendWait(math.max(1,rem),count.."x "..key.." "..math.ceil(rem).."s")
+        return false
+    end
+    return false,id,count,key
+end
+
+function P.blendVerify(blenderEvent,statsEvent,action,payload)
+    P.markAction()
+    local ok,res
+    if payload then ok,res=pcall(P.callRemote,blenderEvent,action,payload)
+    else ok,res=pcall(P.callRemote,blenderEvent,action) end
+    if not P.ready() then return true end
+    if not ok or res==false then P.blendStatus("Request failed | checking") end
+    task.wait(P.CFG.VERIFY_WAIT)
+    if not P.ready() or not statsEvent.Parent then return true end
+    local started,wall=os.clock(),os.time()
+    local got,fresh=pcall(P.callRemote,statsEvent)
+    if not P.ready() then return true end
+    if not got or os.clock()-started>P.CFG.IDLE_CYCLE_INTERVAL or math.abs(os.time()-wall)>P.CFG.IDLE_CYCLE_INTERVAL+1 then
+        P.blendWait(10,"Waiting for fresh stats")
+        return true
+    end
+    P.blendCheck(fresh)
+    return true
+end
+
+-- Runs after the safe Hive window. Only verified follow-up orders bypass the ordinary placement priority.
+function P.blendService(blenderEvent,statsEvent,stats)
+    if not P.ready() or not P.CFG.AUTO_BLENDER then return false end
+    if not (blenderEvent and blenderEvent.Parent and statsEvent and statsEvent.Parent) then
+        P.blendStatus("Remote unavailable"); return false
+    end
+    local st,tr=P.ST,P.ST.blenderTrack
+    local idle,id,count,key=P.blendCheck(stats)
+    if not id and not (idle and tr.nextOrder) then return false end
+    if not P.actionReady() then
+        P.blendWait(st.lastActionAt+P.CFG.ACTION_COOLDOWN+0.05-os.clock(),"Cooldown")
+        return false
+    end
+    if idle then
+        tr.nextOrder=nil
+        st.blenderDoneAt=os.clock()
+        return P.runBlender(blenderEvent,statsEvent,stats)
+    end
+    if not P.RECIPES[key] then P.blendStatus("Unknown recipe "..key); return false end
+    local tx=tr.pending or {id=id,key=key,qty=count,tries=0}
+    tx.before=P.getItemCount(stats.Eggs,key)
+    tx.tries=math.min(4,tx.tries+1)
+    local waitSec=({15,30,60,180})[tx.tries]
+    tx.retry=os.clock()+waitSec
+    tr.pending=tx
+    st.lastBlenderAt=os.clock()
+    P.blendWait(waitSec,"Claiming "..key)
+    return P.blendVerify(blenderEvent,statsEvent,"StopOrder")
+end
+
 function P.runBlender(blenderEvent, statsEvent, stats)
     if not P.ready() or not (P.CFG.AUTO_BLENDER and blenderEvent and blenderEvent.Parent
         and statsEvent and statsEvent.Parent and type(stats) == "table" and type(stats.Eggs) == "table") then return false end
-    local now = os.clock()
+    local now,tr = os.clock(),P.ST.blenderTrack
+    if tr.pending or tr.key~="" or (tr.hold and now<tr.hold) or P.blendRead(stats)~=0 then return false end
     local dueWake = P.ST.blenderDoneAt > 0 and now >= P.ST.blenderDoneAt
     if (not dueWake and (now - P.ST.lastBlenderAt) < P.CFG.BLENDER_INTERVAL) or not P.actionReady() then return false end
-    P.ST.lastBlenderAt = now
-    if dueWake then P.ST.blenderDoneAt = 0 end
-
-    local b = stats.BlenderState or stats.Blender
-    local activeCnt = (type(b) == "table") and (tonumber(b.Count or b.count) or 0) or 0
-
-    if activeCnt > 0 then
-        local startT = tonumber(b.StartTime or b.Time or b.time) or 0
-        local dur = (activeCnt * 300) + 15
-        local tk = startT .. "|" .. activeCnt .. "|" .. tostring(b.Recipe or "")
-        if P.ST.blenderTrack.key ~= tk then P.ST.blenderTrack.key, P.ST.blenderTrack.seenAt = tk, now end
-
-        local done, remSec = false, dur
-        if startT > 1000000000 then
-            local okT, srvNow = pcall(function() return workspace:GetServerTimeNow() end)
-            if not (okT and type(srvNow) == "number" and srvNow > 1000000000 and srvNow < math.huge) then
-                -- Recheck the clock, never restart the full batch timer or claim on a guess.
-                P.ST.blenderDoneAt = now + math.min(15, P.CFG.BLENDER_INTERVAL)
-                return false
-            end
-            remSec = (startT + dur) - srvNow
-            done = remSec <= 0
-        elseif startT > 0 then
-            local pt = tonumber(stats.PlayTime or stats.Playtime or (type(stats.Totals) == "table" and (stats.Totals.Playtime or stats.Totals.PlayTime))) or 0
-            if pt > 0 then
-                remSec = (startT + dur) - pt
-                done = remSec <= 0
-            else
-                remSec = dur - (now - P.ST.blenderTrack.seenAt)
-                done = remSec <= 0
-            end
-        else
-            remSec = dur - (now - P.ST.blenderTrack.seenAt)
-            done = remSec <= 0
-        end
-        if not done then
-            P.ST.blenderDoneAt = now + math.max(5, remSec)
-            return false
-        end
-        P.ST.blenderDoneAt = 0
-
-        if not P.ready() then return false end
-        P.markAction()
-        pcall(P.callRemote, blenderEvent, "StopOrder")
-        task.wait(2.0)
-        if not P.ready() then return true end
-        local okA, fresh = pcall(P.callRemote,statsEvent)
-        if not P.ready() or not okA or type(fresh) ~= "table" or type(fresh.Eggs) ~= "table" then return true end
-        local b2 = fresh.BlenderState or fresh.Blender
-        if type(b2) == "table" and (tonumber(b2.Count or b2.count) or 0) > 0 then return true end
-        -- Yield the remaining cooldown. Next pass rechecks phase and all reserves.
-        P.ST.blenderTrack.key = ""
-        P.ST.blenderDoneAt = math.max(os.clock()+0.1, P.ST.lastActionAt + P.CFG.ACTION_COOLDOWN + 0.01)
-        return true
-    else
-        P.ST.blenderTrack.key = ""
-    end
-
+    P.ST.lastBlenderAt,P.ST.blenderDoneAt = now,0
+    local shortage
     local eggs = stats.Eggs or {}
     local bPhase = P.getBlenderPhase(stats, eggs)
     local hasDiamond = P.hasOwned(stats, "Diamond Mask", "Hat")
@@ -2368,6 +2581,15 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         queue = P.hasOwned(stats, "Bubble Mask", "Hat")
             and { { key = "Oil", target = 150 }, { key = "Glitter", target = 100 }, { key = "BlueExtract", target = 250 } }
             or  { { key = "Oil", target = 25 },  { key = "Glitter", target = 15 } }
+        -- Small early batches only. placeBatch still enforces all ingredient reserves.
+        if P.CFG.AUTO_GUARDS and P.ST.lastFilledBees>=20 and P.hasOwned(stats,"Honey Dipper","Collector") then
+            if P.ST.lastFilledBees>=22 and not P.hasOwned(stats,"Elite Red Guard","RightGuard") then
+                table.insert(queue,1,{key="RedExtract",target=3})
+            end
+            if not P.hasOwned(stats,"Elite Blue Guard","LeftGuard") then
+                table.insert(queue,dLock and (#queue+1) or 1,{key="BlueExtract",target=3+(dLock and 250 or 0)})
+            end
+        end
     elseif bPhase == 2 then
         local wantPetalMats = (not P.hasOwned(stats, "Petal Belt", "Belt"))
             and not (P.CFG.FAST_TRACK_COCO and P.getItemCount(eggs, "SpiritPetal") < 1)
@@ -2418,6 +2640,13 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         }
     end
 
+    -- Later phases can omit Red Extract entirely. Use idle capacity only.
+    if P.CFG.AUTO_GUARDS and (bPhase==2 or bPhase==4) and P.ST.lastFilledBees>=22
+        and P.getItemCount(eggs,"RedExtract")<3 and P.hasOwned(stats,"Honey Dipper","Collector")
+        and not P.hasOwned(stats,"Elite Red Guard","RightGuard") then
+        queue[#queue+1]={key="RedExtract",target=3}
+    end
+
     local function placeBatch(rKey, deficit)
         if deficit <= 0 or P.isBackedOff("Blend:" .. rKey) then return false end
         local rec = P.RECIPES[rKey]
@@ -2429,38 +2658,24 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         end
         local cap = rec.heavy and P.CFG.BLENDER_HEAVY_BATCH or P.CFG.BLENDER_FAST_BATCH
         local qty = math.min(deficit, (canMake == math.huge) and 0 or canMake, cap)
-        if qty <= 0 then return false end
+        if qty <= 0 then
+            if not shortage then
+                for ing,cost in pairs(rec.mats) do
+                    local left=P.getItemCount(eggs,ing)-P.getBlenderReserve(stats,bPhase,ing,rKey,dLock)
+                    if left<cost then shortage=rKey.." needs "..ing.." +"..math.ceil(cost-left); break end
+                end
+            end
+            return false
+        end
 
         -- One placement per snapshot. Alternate spelling only after a fresh planning pass.
         local track = P.ST.blenderTrack
         track.names = track.names or {}
         local recipe = track.names[rKey] or rec.disp
         if not P.ready() or not P.actionReady() then return false end
-        P.markAction()
-        pcall(P.callRemote, blenderEvent, "PlaceOrder", { Recipe = recipe, Count = qty })
-        task.wait(P.CFG.VERIFY_WAIT)
-        if not P.ready() then return true end
-        local okC, fresh = pcall(P.callRemote,statsEvent)
-        if not P.ready() then return true end
-        local valid = okC and type(fresh) == "table" and type(fresh.Eggs) == "table"
-        local order = valid and (fresh.BlenderState or fresh.Blender)
-        local placed = type(order) == "table" and tonumber(order.Count or order.count)
-        if placed and placed > 0 then
-            local actual = order.Recipe or order.recipe
-            if actual and P.normStr(actual) ~= P.normStr(rec.disp) and P.normStr(actual) ~= P.normStr(rKey) then
-                return true
-            end
-            local stamp = tonumber(order.StartTime or order.Time or order.time) or 0
-            track.key = stamp .. "|" .. placed .. "|" .. tostring(order.Recipe or "")
-            track.seenAt = os.clock()
-            P.recordSuccess("Blend:" .. rKey)
-            P.setHUD("Blend P" .. bPhase .. ": " .. placed .. "x " .. tostring(order.Recipe or rec.disp), true)
-        elseif valid then
-            if rec.disp ~= rKey then track.names[rKey] = recipe == rec.disp and rKey or rec.disp end
-            P.recordFail("Blend:" .. rKey)
-            P.ST.blenderDoneAt = os.clock() + math.min(15, P.CFG.BLENDER_INTERVAL)
-        end
-        return true
+        track.pending={place=true,key=rKey,name=recipe,phase=bPhase,retry=os.clock()+15}
+        P.blendWait(15,"Ordering "..qty.."x "..rKey)
+        return P.blendVerify(blenderEvent,statsEvent,"PlaceOrder",{Recipe=recipe,Count=qty})
     end
 
     for _, item in ipairs(queue) do
@@ -2478,6 +2693,7 @@ function P.runBlender(blenderEvent, statsEvent, stats)
             end
         end
     end
+    P.blendStatus(shortage or ("P"..bPhase.." | No eligible order"))
     return false
 end
 
@@ -2799,7 +3015,6 @@ task.spawn(function()
                 local buyStep, honeyLockStep, diamondEggStall, reservedHoney, activeLabel, starterPrice = P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local honeyLocked = (honeyLockStep ~= nil)
                 local slotCap     = P.getSlotBracketCap(stats, diamondEggStall)
-                local bPhase      = P.getBlenderPhase(stats, eggs)
 
                 local vicNeeds12 = (filledBees >= 35) and hiveInfo.hasVicious
                     and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown and (hiveInfo.viciousLevel < 12)
@@ -2878,10 +3093,11 @@ task.spawn(function()
                     end
                 end
 
+                local guard,guardKeep=P.guardPlan(stats,hiveInfo,honey,slotCap,reservedHoney,honeyLocked,buyStep,
+                    not pendingEventEgg and totalHatchEggs==0)
                 P.ST.gearPlan = nil
-                local bState = stats.BlenderState or stats.Blender
-                local bCnt = (type(bState) == "table") and (tonumber(bState.Count or bState.count) or 0) or 0
-                local bTag = (bCnt > 0) and (" | B:" .. bCnt .. "x" .. tostring(bState.Recipe or ""):sub(1, 5)) or ""
+                local bCnt,_,bName=P.blendRead(stats)
+                local bTag = (bCnt and bCnt>0) and (" | B:"..bCnt.."x"..bName:sub(1,5)) or ""
                 local rsvTag = (reservedHoney > 0 and not honeyLocked) and (" | RSV:" .. P.fmtNum(reservedHoney)) or ""
                 local vicTag = vicNeeds12 and (" | Vic:" .. hiveInfo.viciousLevel .. "/12") or ""
                 local hTag = ""
@@ -3014,6 +3230,9 @@ task.spawn(function()
                 -- Avoid a 0.5s remote polling loop if every candidate is temporarily blocked.
                 if nearHive and safeHiveWin and P.ST.pendingHiveWork then P.ST.pendingHiveWork=false end
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
+                -- Mature orders cannot be starved by purchases. Use the current snapshot only.
+                if P.blendService(blenderEvent,statsEvent,stats) then return end
+                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 0.5: Auto-Equip Best Owned Gear (if laggy buy or respawn left old gear equipped)
                 if P.runAutoEquipBestGear(itemEvent, statsEvent, stats) then
                     P.followGear()
@@ -3021,6 +3240,15 @@ task.spawn(function()
                 end
 
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
+                -- Optional catch-up. A dispatched attempt invalidates this snapshot even on timeout.
+                if guard and P.canSpend(guard.cost,guardKeep) and not P.readOwned(stats,guard.name,guard.slot) then
+                    if P.buyGearRemote(itemEvent,statsEvent,guard.name,"Accessory",guard.slot,guard.cost) then
+                        P.setHUD("Bought "..guard.name.."!",true)
+                        P.followGear()
+                        return
+                    end
+                    if not P.ready() or P.ST.actionSeq~=planSeq then return end
+                end
                 -- PRIORITY 1: Buy Ready Priority Gear
                 if buyStep then
                     if P.buyGearRemote(itemEvent, statsEvent, buyStep.name, buyStep.cat, buyStep.slot, buyStep.cost) then
