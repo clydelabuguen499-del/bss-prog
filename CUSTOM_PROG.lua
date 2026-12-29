@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.9.2 | atlas_master | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.9.3 | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -8,6 +8,7 @@
 local P = {}
 
 P.CFG = {
+    AUTO_PRO_SHOP_GEAR       = true, -- Hiking Boots and optional Belt Bag
     AUTO_PROPELLER_HAT       = true, -- Optional after Honey Dipper
     AUTO_GUARDS              = true, -- Optional early guards and catch-up
     CYCLE_INTERVAL           = 15,    -- Base server snapshot interval (s)
@@ -169,6 +170,10 @@ P.SKIP_GUARD = { braveguard=true, bomberguard=true, blueguard=true, redguard=tru
     buckoguard=true, rileyguard=true }
 P.PROPELLER = {name="Propeller Hat",slot="Hat",minBees=15,cost=2500000,
     mats={Gumdrops=25,Pineapple=100,MoonCharm=5}}
+P.PRO_SHOP = {
+    {name="Hiking Boots",slot="Boots",cost=2200000,mats={Blueberry=50,Strawberry=50}},
+    {name="Belt Bag",slot="Belt",cost=440000,earlyStingers=true,mats={Pineapple=50,SunflowerSeed=50,Stinger=3}},
+}
 P.GUARDS = {
     {name="Elite Blue Guard",slot="LeftGuard",minBees=20,cost=5000000,requires="Honey Dipper",
         mats={BlueExtract=3,Blueberry=50,RoyalJelly=5,MoonCharm=15}},
@@ -200,11 +205,11 @@ P.ALLOWED_HATCH_EGGS = { Tabby = true, Cobalt = true, Festive = true, Vicious = 
 
 -- Sequential Ticket Tent Priority (Earned Tickets ONLY; buying Tickets with Honey remains HARD-BLACKLISTED!)
 P.EVENT_TICKET_LADDER = {
-    { bee = "Tabby",   cost = 500, payloads = { "Tabby", "Tabby Bee", "Tabby Bee Egg", "TabbyEgg" } },
-    { bee = "Cobalt",  cost = 250, payloads = { "Cobalt", "Cobalt Bee", "Cobalt Bee Egg", "CobaltEgg" } },
-    { bee = "Festive", cost = 500, payloads = { "Festive", "Festive Bee", "Festive Bee Egg", "FestiveEgg" } },
+    { bee = "Tabby",   cost = 500, payloads = { "TabbyBee" } },
+    { bee = "Cobalt",  cost = 250, payloads = { "CobaltBee" } },
+    { bee = "Festive", cost = 500, payloads = { "FestiveBee" } },
 }
-P.EVENT_VICIOUS = { bee = "Vicious", cost = 250, payloads = { "Vicious", "Vicious Bee", "Vicious Bee Egg", "ViciousEgg" } }
+P.EVENT_VICIOUS = { bee = "Vicious", cost = 250, toy = "Vicious Bee Claimer" }
 
 P.EQUIP_SLOT_CATS = {
     Hat = "Accessory", Collector = "Collector", Container = "Container",
@@ -221,6 +226,7 @@ P.MILESTONE_GEAR = {
 }
 
 P.MAT_SHORT = {
+    ComfortingVial = "CVial",
     BlueExtract = "BExt", RedExtract = "RExt", TropicalDrink = "TD",
     StarJelly = "SJ", SpiritPetal = "Petal", Diamond = "DiaEgg",
     SwirledWax = "SWax", SuperSmoothie = "Smoothie", Blueberry = "Bberry",
@@ -310,7 +316,7 @@ P.GEAR_LADDER = {
       reserveFromBees = 28, mats = { Blueberry = 500, BlueExtract = 50, Oil = 25, Glitter = 15 } },
     { phase = 2, name = "Diamond Mask",          cat = "Accessory", slot = "Hat",        cost = 5000000000,    minBees = 36,
       isDiamondMask = true, reserveFromBees = 35,
-      mats = { BlueExtract = 250, Oil = 150, Glitter = 100, Diamond = 5 } },
+      mats = { BlueExtract = 250, Oil = 150, Glitter = 100, Diamond = 5, ComfortingVial = 1 } },
 
     -- Phase 3: Blue Guard & Petal Belt (skips Honeycomb Belt directly from Mondo Belt Bag)
     { phase = 3, name = "Cobalt Guard",          cat = "Accessory", slot = "LeftGuard",  cost = 200000000,     minBees = 38,
@@ -345,7 +351,7 @@ P.SIDE_SPRINKLERS = {
     { name = "Diamond Drenchers", cat = "Accessory", slot = "Sprinkler", cost = 4444444444, minBadgeRank = 4, minBadgeCount = 10 },
 }
 
-P.DIAMOND_LOCK = { Honey = 5000000000, BlueExtract = 250, Oil = 150, Glitter = 100 }
+P.DIAMOND_LOCK = { ComfortingVial = 1, Honey = 5000000000, BlueExtract = 250, Oil = 150, Glitter = 100 }
 
 P.SLOT_COSTS = {
     [26] = 3000000,        [27] = 7750000,        [28] = 14562500,       [29] = 24057292,       [30] = 37085938,
@@ -381,6 +387,7 @@ P.RECIPES = {
 }
 
 P.ITEM_ALIASES = {
+    ComfortingVial = { "ComfortingVial", "Comforting Vial", "ComfortingVials" },
     Honeysuckle = { "Honeysuckle", "Honeysuckles" },
     Diamond = { "Diamond", "DiamondEgg" }, SpiritPetal = { "SpiritPetal", "SpiritPetals", "Spirit Petal" },
     RoyalJelly = { "RoyalJelly", "Royal Jelly" }, Gumdrops = { "Gumdrops", "Gumdrop" },
@@ -399,10 +406,10 @@ P.ITEM_ALIASES = {
     Silver = { "Silver", "SilverEgg", "Silver Egg" },
     Gold = { "Gold", "GoldEgg", "Gold Egg", "GoldenEgg", "Golden Egg" },
     Ticket = { "Ticket", "Tickets" },
-    Tabby = { "Tabby", "TabbyEgg", "Tabby Egg", "TabbyBeeEgg", "Tabby Bee Egg" },
-    Cobalt = { "Cobalt", "CobaltEgg", "Cobalt Egg", "CobaltBeeEgg", "Cobalt Bee Egg" },
-    Festive = { "Festive", "FestiveEgg", "Festive Egg", "FestiveBeeEgg", "Festive Bee Egg" },
-    Vicious = { "Vicious", "ViciousEgg", "Vicious Egg", "ViciousBeeEgg", "Vicious Bee Egg" },
+    Tabby = { "TabbyBee", "Tabby", "TabbyEgg", "Tabby Egg", "TabbyBeeEgg", "Tabby Bee Egg" },
+    Cobalt = { "CobaltBee", "Cobalt", "CobaltEgg", "Cobalt Egg", "CobaltBeeEgg", "Cobalt Bee Egg" },
+    Festive = { "FestiveBee", "Festive", "FestiveEgg", "Festive Egg", "FestiveBeeEgg", "Festive Bee Egg" },
+    Vicious = { "ViciousBee", "Vicious", "ViciousEgg", "Vicious Egg", "ViciousBeeEgg", "Vicious Bee Egg" },
     TabbyBeeJelly = { "TabbyBeeJelly", "Tabby Bee Jelly" },
     CobaltBeeJelly = { "CobaltBeeJelly", "Cobalt Bee Jelly" },
     FestiveBeeJelly = { "FestiveBeeJelly", "Festive Bee Jelly" },
@@ -754,7 +761,6 @@ end
 -- Safety checks and cooldowns use canonical identities. Only the wire key varies.
 function P.eventEggKey(eggs,name)
     if type(eggs)~="table" or not P.EVENT_HATCH_EGGS[name] or not P.ALLOWED_HATCH_EGGS[name] then return nil end
-    if (tonumber(eggs[name]) or 0)>0 then return name end
     for _,alias in ipairs(P.ITEM_ALIASES[name] or {}) do
         if (tonumber(eggs[alias]) or 0)>0 then return alias end
     end
@@ -774,8 +780,12 @@ end
 
 function P.getItemCount(eggs, name)
     if type(eggs) ~= "table" or not name then return 0 end
-    -- A zero canonical counter can coexist with a populated event egg alias.
-    if P.EVENT_HATCH_EGGS[name] or (type(name)=="string" and name:match("BeeJelly$")) then
+    if P.EVENT_HATCH_EGGS[name] then
+        local key=P.eventEggKey(eggs,name)
+        if key then return tonumber(eggs[key]) end
+    end
+    -- A zero canonical counter can coexist with a populated alias.
+    if name=="ComfortingVial" or (type(name)=="string" and name:match("BeeJelly$")) then
         local best=tonumber(eggs[name]) or 0
         for _,key in ipairs(P.ITEM_ALIASES[name] or {}) do best=math.max(best,tonumber(eggs[key]) or 0) end
         if best>0 then return best end
@@ -1596,7 +1606,12 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     elseif itemName=="Diamond Mask" then
         if type(stats)~="table"
             or not P.readOwned(stats,"Bubble Mask",nil) or P.readOwned(stats,"Diamond Mask",nil)
-            or P.comfortingVial(stats.Eggs)==0 then return false end
+            or cat~="Accessory" or slot~="Hat" or expectedCost~=P.DIAMOND_MASK.cost
+            or not P.hasAllMats(stats.Eggs,P.DIAMOND_MASK.mats) then return false end
+    elseif itemName=="Hiking Boots" or itemName=="Belt Bag" then
+        local gear=itemName=="Hiking Boots" and P.PRO_SHOP[1] or P.PRO_SHOP[2]
+        if cat~="Accessory" or slot~=gear.slot or expectedCost~=gear.cost
+            or not P.proShopEligible(stats,info,gear) then return false end
     elseif itemName==P.PROPELLER.name then
         if not info or slot~="Hat" or expectedCost~=P.PROPELLER.cost
             or not P.hatEligible(stats,info) then return false end
@@ -1609,7 +1624,9 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     local noSpace = string.gsub(itemName, "%s+", "")
     local attempts = {}
 
-    if slot == "Sprinkler" then
+    if itemName=="Diamond Mask" then
+        attempts={{Category="Accessory",Type="Diamond Mask"}}
+    elseif slot == "Sprinkler" then
         local c1 = P.ST.workingSprinklerCat or "Accessory"
         local c2 = (c1 == "Sprinkler") and "Accessory" or "Sprinkler"
         local pool = {
@@ -1665,11 +1682,6 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
             P.recordSuccess(itemName)
             return true
         end
-    end
-    if itemName=="Diamond Mask" and P.comfortingVial(stats.Eggs)==nil then
-        P.setHUD("Dia unverified | Check Comforting Vial",true)
-        P.recordFail(itemName,P.CFG.BACKOFF_MAX_SEC)
-        return false
     end
     P.recordFail(itemName, locked and P.CFG.BACKOFF_MAX_SEC or (poor and 60 or nil))
     return false
@@ -2151,7 +2163,8 @@ function P.runAutoEquipBestGear(itemEvent, statsEvent, stats)
             for itemName, rank in pairs(tierMap) do
                 if rank > bestRank and not P.isBlacklisted(itemName)
                     and ((isGuard and (rank==ownedRank or P.ST.sessionOwned[itemName]))
-                        or (not isGuard and P.hasOwned(stats,itemName,nil) and not P.isBackedOff("Equip:"..itemName))) then
+                        or (not isGuard and P.hasOwned(stats,itemName,nil) and not P.isBackedOff("Equip:"..itemName)))
+                    and ((itemName~="Hiking Boots" and itemName~="Belt Bag") or P.getEquippedRankInSlot(stats,slot)<=rank) then
                     bestRank, bestName = rank, itemName
                 end
             end
@@ -2191,9 +2204,17 @@ function P.hasEventBeeAnywhere(stats, eggs, hiveInfo, beeName)
     return false
 end
 
-function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads, currencyName, expectedCost)
+-- One verification path for both transports. Vicious never uses the Ticket Tent.
+function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads, currencyName, expectedCost, toyEvent)
+    local claim=beeName=="Vicious"
+    local remote=claim and toyEvent or itemEvent
+    local bound,validRemote=pcall(function()
+        return remote and remote.Parent and remote:IsA(claim and "RemoteEvent" or "RemoteFunction")
+            and (not claim or remote==toyEvent)
+    end)
+    if not bound or not validRemote then return false end
     local failKey = "Event:" .. beeName
-    if not (P.ready() and itemEvent and statsEvent) or P.isBackedOff(failKey) or not P.actionReady() then return false end
+    if not (P.ready() and statsEvent) or P.isBackedOff(failKey) or not P.actionReady() then return false end
     local start,wall=os.clock(),os.time()
     local ok0, st0 = pcall(function() return P.callRemote(statsEvent) end)
     local elapsed,elapsedWall=os.clock()-start,os.time()-wall
@@ -2209,7 +2230,7 @@ function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads,
         or P.hasEventBeeAnywhere(st0,st0.Eggs,live,beeName) then return false end
     local matched=false
     if beeName=="Vicious" then
-        matched=currencyName=="Stinger" and expectedCost==P.EVENT_VICIOUS.cost and payloads==P.EVENT_VICIOUS.payloads
+        matched=currencyName=="Stinger" and expectedCost==P.EVENT_VICIOUS.cost and toyEvent~=nil and itemEvent==nil
     elseif currencyName=="Ticket" then
         for _,ev in ipairs(P.EVENT_TICKET_LADDER) do
             if not P.hasEventBeeAnywhere(st0,st0.Eggs,live,ev.bee) then
@@ -2226,18 +2247,19 @@ function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads,
         P.recordFail(failKey,30)
         return false
     end
-    local idx = (P.ST.payloadCursor[failKey] or 1)
-    local pType = payloads[idx]
-    if P.isBlacklisted(pType) then return false end
+    local pType=not claim and payloads[1]
+    if not claim and (pType~=beeName.."Bee" or P.isBlacklisted(pType)) then return false end
     local check={before=beforeCur,note="Checking",currency=currencyName,cost=expectedCost}
     P.ST.eventChecks[beeName]=check
-    P.ST.payloadCursor[failKey]=idx % #payloads + 1
+    P.ST.payloadCursor[failKey]=nil
     P.markAction()
     -- Start the cooldown before yielding so a disconnect cannot erase the attempt.
     P.ST.backoffUntil[failKey]=os.clock()+30
     local sent,reply=pcall(function()
-        if not itemEvent.Parent or not (itemEvent:IsA("RemoteEvent") or itemEvent:IsA("RemoteFunction")) then
-            error("Event unavailable")
+        if not P.ready() or not remote.Parent then error("Event unavailable") end
+        if claim then
+            toyEvent:FireServer(P.EVENT_VICIOUS.toy)
+            return
         end
         return P.callRemote(itemEvent,"Purchase",{Category="Eggs",Type=pType,Amount=1})
     end)
@@ -2276,7 +2298,11 @@ function P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, beeName, payloads,
     return false
 end
 
-function P.runAutoEventBees(itemEvent, statsEvent, stats, eggs, hiveInfo)
+function P.claimViciousBeeRemote(toyEvent,statsEvent,hiveInfo)
+    return P.buyEventBeeRemote(nil,statsEvent,hiveInfo,P.EVENT_VICIOUS.bee,nil,"Stinger",P.EVENT_VICIOUS.cost,toyEvent)
+end
+
+function P.runAutoEventBees(itemEvent, statsEvent, stats, eggs, hiveInfo, toyEvent)
     if not (P.CFG.AUTO_EVENT_BEES and P.ready() and itemEvent and statsEvent and type(eggs) == "table" and hiveInfo) then
         return false
     end
@@ -2305,7 +2331,9 @@ function P.runAutoEventBees(itemEvent, statsEvent, stats, eggs, hiveInfo)
         local check=P.ST.eventChecks.Vicious
         if not (check and check.debit) and P.getItemCount(eggs, "Stinger") >= P.EVENT_VICIOUS.cost
             and not P.isBackedOff("Event:Vicious") then
-            return P.buyEventBeeRemote(itemEvent, statsEvent, hiveInfo, "Vicious", P.EVENT_VICIOUS.payloads, "Stinger", P.EVENT_VICIOUS.cost)
+            local seq=P.ST.actionSeq
+            local claimed=P.claimViciousBeeRemote(toyEvent,statsEvent,hiveInfo)
+            if claimed or not P.ready() or P.ST.actionSeq~=seq then return claimed end
         end
     end
 
@@ -2375,6 +2403,44 @@ function P.hasAllMats(eggs, mats, extraLock)
         if P.getItemCount(eggs, mat) < (req + ((extraLock and extraLock[mat]) or 0)) then return false end
     end
     return true
+end
+
+-- Optional purchases use the existing guard/hat scheduler. No new progression gate.
+function P.proShopEligible(stats,info,gear)
+    local n=info and info.filledBees
+    if not P.CFG.AUTO_PRO_SHOP_GEAR or type(n)~="number" or n<P.PROPELLER.minBees
+        or n>=35 or n%1~=0 or info.guardCountIncomplete or type(stats)~="table"
+        or type(stats.Eggs)~="table" or P.isBackedOff(gear.name)
+        or not P.hasOwned(stats,"Honey Dipper","Collector") or not P.hasOwned(stats,"Port-O-Hive","Container")
+        or P.hasOwned(stats,gear.name,gear.slot) or P.getEquippedRankInSlot(stats,gear.slot)>=2
+        or not P.hasAllMats(stats.Eggs,gear.mats) then return false end
+    for name,rank in pairs(P.TIERS[gear.slot]) do
+        if rank>=2 and P.ST.sessionOwned[name] then return false end
+    end
+    if gear.slot=="Belt" then
+        -- Do not spend the Mondo recipe or the fruit needed for the Propeller Hat.
+        if math.max(n,P.ST.guardPeak or 0)>=25 then return false end
+        if P.CFG.AUTO_PROPELLER_HAT and not P.hasOwned(stats,"Propeller Hat","Hat")
+            and P.getItemCount(stats.Eggs,"Pineapple")<gear.mats.Pineapple+P.PROPELLER.mats.Pineapple then return false end
+        if P.saveStingers(gear,stats,stats.Eggs,info)
+            and P.getItemCount(stats.Eggs,"Stinger")<gear.mats.Stinger+P.EVENT_VICIOUS.cost then return false end
+    end
+    return true
+end
+
+function P.proShopPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
+    local n=info.filledBees
+    if not P.CFG.AUTO_PRO_SHOP_GEAR or n<P.PROPELLER.minBees or n>=35
+        or locked or P.beltPending(stats,n) or (step and step.phase~=1) then return nil end
+    local keep=math.max(reserved,step and step.cost or 0)
+    if n<cap then
+        if info.totalSlots<cap then keep=keep+P.getSlotCost(info.totalSlots+1) end
+        if needEgg then keep=keep+P.getBasicEggCost(stats,n) end
+    end
+    for _,g in ipairs(P.PRO_SHOP) do
+        if honey>=keep+g.cost and (not step or step.slot~=g.slot)
+            and P.proShopEligible(stats,info,g) then return g,keep end
+    end
 end
 
 function P.hatEligible(stats,info)
@@ -2487,23 +2553,18 @@ function P.bubbleDone(stats)
     return P.hasOwned(stats,"Diamond Mask",nil) or P.hasOwned(stats,"Bubble Mask",nil)
 end
 
--- Missing keys can mean a different inventory layout. Only explicit zeros block locally.
-function P.comfortingVial(eggs)
-    if type(eggs)~="table" then return nil end
-    return tonumber(eggs.ComfortingVial or eggs["Comforting Vial"] or eggs.ComfortingVials)
-end
-
 P.GEAR_GATE={}
 P.PHASE_ONE={}
 P.ORDERED={P.BLUE[1],P.BLUE[2]}
 for _,g in ipairs(P.GEAR_LADDER) do P.ORDERED[#P.ORDERED+1]=g end
 for _,g in ipairs(P.ORDERED) do
     P.GEAR_GATE[g.name]=g.minBees
+    if g.isDiamondMask then P.DIAMOND_MASK=g end
     if g.phase==1 then P.PHASE_ONE[g.name]=g end
 end
 
 P.stingerGear={}
-for _,group in ipairs({P.GUARDS,P.GEAR_LADDER}) do
+for _,group in ipairs({P.GUARDS,P.GEAR_LADDER,P.PRO_SHOP}) do
     for _,gear in ipairs(group) do
         if gear.mats and gear.mats.Stinger then P.stingerGear[P.normStr(gear.name)]=gear end
     end
@@ -2625,20 +2686,18 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             if step.vial then
                 local k=step.vial
                 local v=tonumber(eggs[k.."Vial"] or eggs[k.." Vial"] or eggs[k.."Vials"])
+                if k=="Comforting" and not hasDiamond then
+                    v=math.max(0,P.getItemCount(eggs,"ComfortingVial")-P.DIAMOND_LOCK.ComfortingVial)
+                end
                 if v and v<step.vialCount then
                     firstLabel=step.name.." | "..k.." Vial "..v.."/"..step.vialCount
                     break
                 end
             end
             local bypassed = false
-            if step.isDiamondMask and not diamondEggStall
-                and P.comfortingVial(eggs)==0 and P.hasAllMats(eggs,step.mats) then
-                firstLabel="Comforting Vial 0/1"
-                break
-            end
             if step.isDiamondMask and not diamondEggStall and P.isBackedOff(step.name) then
                 if P.hasAllMats(eggs,step.mats) then firstHoneyLock=step end
-                firstLabel=firstLabel or (P.comfortingVial(eggs)==nil and "Dia retry | Check Comforting Vial" or "Diamond Mask retry")
+                firstLabel=firstLabel or "Diamond Mask retry"
                 break
             end
             if P.isBackedOff(step.name) or filledBees < (step.minBees or 0) then
@@ -2668,7 +2727,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local extraLock = nil
                 if protectDiamond and protectViciousStingers then
                     extraLock = { Honey = P.DIAMOND_LOCK.Honey, BlueExtract = P.DIAMOND_LOCK.BlueExtract,
-                        Oil = P.DIAMOND_LOCK.Oil, Glitter = P.DIAMOND_LOCK.Glitter, Stinger = P.EVENT_VICIOUS.cost }
+                        Oil = P.DIAMOND_LOCK.Oil, Glitter = P.DIAMOND_LOCK.Glitter, ComfortingVial=P.DIAMOND_LOCK.ComfortingVial, Stinger = P.EVENT_VICIOUS.cost }
                 elseif protectDiamond then
                     extraLock = P.DIAMOND_LOCK
                 elseif protectViciousStingers then
@@ -3776,6 +3835,10 @@ task.spawn(function()
                     guard,guardKeep=P.guardPlan(stats,hiveInfo,honey,slotCap,reservedHoney,honeyLocked,buyStep,
                         not pendingEventEgg and totalHatchEggs==0)
                 end
+                if not guard then
+                    guard,guardKeep=P.proShopPlan(stats,hiveInfo,honey,slotCap,reservedHoney,honeyLocked,buyStep,
+                        not pendingEventEgg and totalHatchEggs==0)
+                end
                 hiveInfo.guardNeed=P.guardProgress(stats,hiveInfo,ownedRJ,guard)
                 local wantRJ = (not pendingEventEgg or canPlaceEventEgg) and P.canRollBasic(filledBees, ownedRJ, hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > 0
                 local wantFeed     = P.CFG.AUTO_TREATS and (not honeyLocked) and (ownedTreats >= P.CFG.TREAT_BATCH_MIN)
@@ -3845,7 +3908,9 @@ task.spawn(function()
                 local warning=P.watchProgress(hiveInfo,activeLabel,diamondEggStall,honeyLockStep)
                 BUS.progSummary = summaryStr .. warning .. " | " .. P.ST.rjStatus .. " | Seen=" .. observedAt .. " | ETA " .. P.ST.eta
                 local hint
-                if filledBees<25 and not honeyLocked and (not buyStep or buyStep.phase==1) then
+                if guard==P.PRO_SHOP[1] or guard==P.PRO_SHOP[2] then
+                    hint=guard.name.." ready"
+                elseif filledBees<25 and not honeyLocked and (not buyStep or buyStep.phase==1) then
                     hint=P.hatHint(stats,hiveInfo,honey,guard)
                 end
                 P.setHUD(hint and (countTag.." | "..hint..hTag) or summaryStr)
@@ -3993,7 +4058,8 @@ task.spawn(function()
                 if (P.ST.eventMisses or 0)>=2 then
                     P.ST.eventMisses=0
                 else
-                    local bought=P.runAutoEventBees(itemEvent,statsEvent,stats,eggs,hiveInfo)
+                    if not toyEvent or toyEvent.Parent~=events then toyEvent=P.child(events,"ToyEvent") end
+                    local bought=P.runAutoEventBees(itemEvent,statsEvent,stats,eggs,hiveInfo,toyEvent)
                     if bought then P.ST.eventMisses=0; return end
                     if P.ST.actionSeq~=planSeq then
                         P.ST.eventMisses=(P.ST.eventMisses or 0)+1
