@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.1 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.2 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -226,8 +226,11 @@ M.ST = {
     ramPeak          = 0,
     ramSamples       = {},
     ramIndex         = 0,
-    vfxHead          = 1,
-    vfxTail          = 0,
+    vfxPrev          = {},
+    vfxSize          = 0,
+    vfxBootDrops     = 0,
+    vfxDropTime      = {},
+    vfxDropCount     = {},
     hooks = {},
     alertCooldowns   = {},
     -- Reconnect Teleport Status
@@ -485,63 +488,113 @@ function M.VFX.isProtected(inst)
     return false
 end
 
-function M.VFX.enqueue(inst)
-    local st = M.ST
-    if BUS.isReconnecting or not inst or st.queued[inst] then return end
-    if st.vfxTail - st.vfxHead + 1 >= 600 then
-        st.vfxDropped = st.vfxDropped + 1
+-- Only classes handled by stripObject enter the queue. BasePart includes
+-- MeshPart, unions and other subclasses. Do not discard disabled emitters
+-- during construction, since their properties may change before the drain.
+M.VFX.kinds = {
+    ParticleEmitter=1, Trail=1, Beam=1, Fire=1, Smoke=1, Sparkles=1,
+    PointLight=1, SpotLight=1, SurfaceLight=1, Highlight=1, BillboardGui=1,
+    Explosion=2, Sound=3, Decal=4, Texture=4,
+    Part=5, MeshPart=5, UnionOperation=5,
+}
+function M.VFX.kind(inst)
+    return M.VFX.kinds[inst.ClassName] or (inst:IsA("BasePart") and 5 or nil)
+end
+
+-- Timestamped second buckets. A stale bucket expires even after a long pause.
+function M.VFX.drop()
+    local st=M.ST
+    st.vfxDropped=st.vfxDropped+1
+    if not BUS.atlasReady then
+        st.vfxBootDrops=st.vfxBootDrops+1
         return
     end
-    st.queued[inst] = true
-    st.vfxTail = st.vfxTail + 1
-    st.vfxQueue[(st.vfxTail-1)%600+1] = inst
+    local sec=os.time()
+    local i=sec%60+1
+    if st.vfxDropTime[i]~=sec then
+        st.vfxDropTime[i],st.vfxDropCount[i]=sec,0
+    end
+    st.vfxDropCount[i]=st.vfxDropCount[i]+1
 end
 
-function M.VFX.stripObject(inst, hideParts)
+function M.VFX.recentDrops()
+    local st,now,total=M.ST,os.time(),0
+    for i,t in pairs(st.vfxDropTime) do
+        if t<=now and t>now-60 then total=total+st.vfxDropCount[i] end
+    end
+    return total
+end
+
+-- Intrusive FIFO via side tables. No array shifting, per-entry tables or
+-- tombstones. Removal frees capacity immediately, including mid-queue.
+function M.VFX.remove(inst,hook)
+    local st=M.ST
+    if not inst or not st.queued[inst] or (hook and st.queued[inst]~=hook) then return end
+    local prev,nxt=st.vfxPrev[inst],st.vfxQueue[inst]
+    if prev then st.vfxQueue[prev]=nxt else st.vfxHead=nxt end
+    if nxt then st.vfxPrev[nxt]=prev else st.vfxTail=prev end
+    st.queued[inst],st.vfxQueue[inst],st.vfxPrev[inst]=nil,nil,nil
+    st.vfxSize=st.vfxSize-1
+end
+
+function M.VFX.enqueue(inst,hook)
+    local st=M.ST
+    if BUS.isReconnecting or not inst or not inst.Parent then return end
+    local old=st.queued[inst]
+    if old then
+        if not hook or old==hook then return end
+        M.VFX.remove(inst)
+    end
+    if not M.VFX.kind(inst) then return end
+    if st.vfxSize>=600 then M.VFX.drop() return end
+    local tail=st.vfxTail
+    st.queued[inst]=hook or true
+    if tail then st.vfxQueue[tail]=inst else st.vfxHead=inst end
+    st.vfxPrev[inst]=tail
+    st.vfxTail=inst
+    st.vfxSize=st.vfxSize+1
+end
+
+function M.VFX.stripObject(inst,hideParts)
     if not inst or not inst.Parent then return end
-    if M.VFX.isProtected(inst) then return end
-    local cls = inst.ClassName
-    if cls == "ParticleEmitter" or cls == "Trail" or cls == "Beam"
-        or cls == "Fire" or cls == "Smoke" or cls == "Sparkles"
-        or cls == "PointLight" or cls == "SpotLight" or cls == "SurfaceLight"
-        or cls == "Highlight" or cls == "BillboardGui" then
-        pcall(function() inst.Enabled = false end)
-    elseif cls == "Explosion" then
-        pcall(function() inst.Visible = false end)
-    elseif cls == "Sound" then
-        pcall(function() inst.Volume = 0; inst.Playing = false end)
-    elseif inst:IsA("BasePart") then
-        pcall(function()
-            inst.CastShadow = false
-            if hideParts then inst.LocalTransparencyModifier = 1 end
-        end)
-    elseif cls == "Decal" or cls == "Texture" then
-        if hideParts then pcall(function() inst.Transparency = 1 end) end
+    local kind=M.VFX.kind(inst)
+    if not kind or M.VFX.isProtected(inst) then return end
+    if kind==1 then
+        if inst.Enabled then inst.Enabled=false end
+    elseif kind==2 then
+        if inst.Visible then inst.Visible=false end
+    elseif kind==3 then
+        if inst.Volume~=0 then inst.Volume=0 end
+        if inst.Playing then inst.Playing=false end
+    elseif kind==4 then
+        if hideParts and inst.Transparency~=1 then inst.Transparency=1 end
+    elseif kind==5 then
+        if inst.CastShadow then inst.CastShadow=false end
+        if hideParts and inst.LocalTransparencyModifier~=1 then inst.LocalTransparencyModifier=1 end
     end
 end
--- Signals queue individual descendants. Initial scans yield between small slices.
+
+-- Both initial discovery and deferred writes are protected by their callers.
+function M.VFX.apply(obj,hook)
+    if not obj or not obj.Parent then return end
+    if hook and hook~=true then
+        if M.ST.hooks[hook.key]~=hook or not hook.root.Parent
+            or not obj:IsDescendantOf(hook.root) then return end
+    end
+    local cam=workspace.CurrentCamera
+    M.VFX.stripObject(obj,not (cam and obj:IsDescendantOf(cam)))
+end
 
 function M.VFX.drainQueue(budget)
-    local st = M.ST
-    local deadline = os.clock() + 0.003
-    for _ = 1, math.min(40, budget) do
-        if st.vfxHead > st.vfxTail or os.clock() >= deadline then break end
-        local index=(st.vfxHead-1)%600+1
-        local obj = st.vfxQueue[index]
-        st.vfxQueue[index] = nil
-        if obj then st.queued[obj] = nil end
-        st.vfxHead = st.vfxHead + 1
-        if obj then
-            pcall(function()
-                local cam = workspace.CurrentCamera
-                if obj.Parent then M.VFX.stripObject(obj, not (cam and obj:IsDescendantOf(cam))) end
-            end)
-        end
-    end
-    if st.vfxHead > st.vfxTail then
-        st.vfxHead, st.vfxTail = 1, 0
-    elseif st.vfxHead>600 then
-        st.vfxHead,st.vfxTail=st.vfxHead-600,st.vfxTail-600
+    local st=M.ST
+    if st.vfxSize==0 or BUS.isReconnecting then return end
+    local deadline=os.clock()+(st.vfxSize<=10 and 0.0015 or 0.003)
+    for _=1,math.min(40,budget,st.vfxSize) do
+        local obj=st.vfxHead
+        if not obj or os.clock()>=deadline then break end
+        local hook=st.queued[obj]
+        M.VFX.remove(obj)
+        pcall(M.VFX.apply,obj,hook)
     end
 end
 
@@ -564,22 +617,41 @@ function M.VFX.walk(root, visit)
     end
 end
 
-function M.VFX.bind(key, root)
-    local hooks = M.ST.hooks
-    local old = hooks[key]
-    if old and old.root == root and old.conn.Connected then return end
-    if old then M.U.disconnect(old.conn) hooks[key] = nil end
-    if not root or root == workspace or BUS.isReconnecting then return end
-    local conn = M.U.connect(root.DescendantAdded, M.VFX.enqueue)
-    if not conn then return end
-    hooks[key] = {root = root, conn = conn}
-    M.VFX.enqueue(root)
-    -- Initial discovery already yields. Apply effects in place, reserving
-    -- the bounded queue for late arrivals instead of storing the whole tree.
-    local isCamera = key == "camera"
-    M.VFX.walk(root, function(obj)
-        if hooks[key] and hooks[key].root == root and not M.ST.queued[obj] then
-            M.VFX.stripObject(obj, not isCamera)
+function M.VFX.unbind(key)
+    local st=M.ST
+    local old=st.hooks[key]
+    if not old then return end
+    st.hooks[key]=nil
+    M.U.disconnect(old.conn)
+    M.U.disconnect(old.removing)
+    -- Rare root swap. Only scan live entries, at most 600.
+    local obj=st.vfxHead
+    while obj do
+        local nxt=st.vfxQueue[obj]
+        M.VFX.remove(obj,old)
+        obj=nxt
+    end
+end
+
+function M.VFX.bind(key,root)
+    local hooks=M.ST.hooks
+    local old=hooks[key]
+    if old and old.root==root and old.conn.Connected then return end
+    if old then M.VFX.unbind(key) end
+    if not root or root==workspace or BUS.isReconnecting then return end
+    local hook={key=key,root=root}
+    hook.conn=M.U.connect(root.DescendantAdded,function(obj)
+        if hooks[key]==hook then M.VFX.enqueue(obj,hook) end
+    end)
+    if not hook.conn then return end
+    hooks[key]=hook
+    hook.removing=M.U.connect(root.DescendantRemoving,function(obj)
+        if hooks[key]==hook and M.ST.queued[obj] then M.VFX.remove(obj,hook) end
+    end)
+    -- Initial discovery is frame-sliced and does not compete for queue slots.
+    M.VFX.walk(root,function(obj)
+        if hooks[key]==hook and not M.ST.queued[obj] then
+            M.VFX.stripObject(obj,key~="camera")
         end
     end)
 end
@@ -617,8 +689,7 @@ function M.VFX.ensureFolderHooks()
                 return h and h.root and h.root.Parent ~= nil and h.conn and h.conn.Connected == true
             end)
             if not (okAlive and alive) then
-                if h and h.conn then M.U.disconnect(h.conn) end
-                hooks[k] = nil
+                M.VFX.unbind(k)
             end
         end
     end
@@ -995,7 +1066,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.1 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.2 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1083,7 +1154,7 @@ function M.UI.build()
     bCorner.Parent = btn
     M.U.connect(lbl.Activated, function()
         if not BUS.atlasReady or BUS.isReconnecting or not lbl.Parent then return end
-        M.ST.reportPage = ((M.ST.reportPage or 0) + 1) % 6
+        M.ST.reportPage = ((M.ST.reportPage or 0) + 1) % #M.UI.pages
         M.ST.showTrend = M.ST.reportPage == 1
         pcall(M.UI.refreshPill)
     end)
@@ -1107,7 +1178,7 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM"}
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX"}
 function M.UI.update3DBtn()
     local ui,st=M.UI,M.ST
     local mode=st.render3D and "[3D]" or (st.auto2DActive and "[2A]" or "[2D]")
@@ -1123,9 +1194,12 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==5 then
+    if page==6 then
+        text=string.format("Q%d/600 D%s/m B%s",st.vfxSize,
+            M.U.fmtNum(M.VFX.recentDrops()),M.U.fmtNum(st.vfxBootDrops))
+    elseif page==5 then
         local delta=st.ramDelta and string.format("%+dM",st.ramDelta) or "--"
-        text=string.format("%s P%s 5m%s G%d/%ds Q%d",M.U.fmtRam(st.lastRamMb),
+        text=string.format("%s P%s 5m%s G%d/%ds D%d",M.U.fmtRam(st.lastRamMb),
             M.U.fmtRam(st.ramPeak),delta,st.longGaps,math.floor(st.longestGap),st.vfxDropped)
     elseif page>=2 then
         text=M.DAILY.label(page)
@@ -2321,7 +2395,10 @@ function M.TELEM.checkRamAndFlush(now)
         st.lastFlushClock = now
         local pf = workspace:FindFirstChild("Particles")
         if pf then
-            M.VFX.walk(pf, M.VFX.enqueue)
+            -- Like initial discovery, maintenance must not flood the live FIFO.
+            M.VFX.walk(pf,function(obj)
+                if not M.ST.queued[obj] then M.VFX.stripObject(obj,true) end
+            end)
         end
         if st.render3D and not BUS.isReconnecting and M.U.set3D(false) then
             task.wait(1.2)
@@ -2629,8 +2706,8 @@ function M.BOOT.run()
                 M.ST.isNudging = false
                 M.U.syncCap()
             end
-            if M.ST.reportPage == 4 or M.ST.reportPage == 5 then pcall(M.UI.refreshPill) end
             pcall(M.VFX.drainQueue,40)
+            if (M.ST.reportPage or 0)>=4 then pcall(M.UI.refreshPill) end
             task.wait(math.max(0.05, M.CFG.FAST_TICK - (os.clock() - start)))
         end
     end)
