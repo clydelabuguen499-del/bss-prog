@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v7.7.1 | 1537690962 | Bugfix Hardened Fleet Edition (Safe Overrides + Instant Urgent Webhook + Nil Guards)
+-- atlas_master.lua v8.0.1 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -11,7 +11,7 @@ M.CFG = {
     BOOT_FPS             = 60,
     STEADY_FPS           = 15,      -- Steady requested cap
     NUDGE_FPS            = 45,
-    DISABLE_3D_ON_SETTLE = false,   -- Set true to auto-enable 2D after boot settle
+    DISABLE_3D_ON_SETTLE = true,    -- Manual 3D available from the HUD
     BOOT_TIMEOUT         = 75,
     BOOT_HARD_CAP_SEC    = 180,
     MAX_LOAD_ATTEMPTS    = 5,
@@ -34,6 +34,7 @@ M.CFG = {
     -- Convert-Aware Anti-Stuck & Dead-Desync Recovery (100% legit walking / respawn)
     STUCK_XZ_DIST        = 5.0,
     NUDGE_AT_SEC         = 45,
+    CORNER_AT_SEC        = 12, -- grounded empty-bag walk only
     RESET_AT_SEC         = 105,
     LOOP_WINDOW_SEC      = 720,     -- 3 resets within 12 min trips loop-breaker
     CONVERT_HOLD_SEC     = 6,
@@ -93,6 +94,7 @@ if type(env.ATLAS_OVERRIDES) == "table" then
         if n ~= n or math.abs(n) == math.huge then n = fallback end
         return math.max(low,math.min(high,math.floor(n)))
     end
+    M.CFG.CORNER_AT_SEC = bounded(M.CFG.CORNER_AT_SEC,12,10,40)
     M.CFG.TP_COOLDOWN_SEC = bounded(M.CFG.TP_COOLDOWN_SEC,35,5,600)
     M.CFG.RAM_OOM_MB = bounded(M.CFG.RAM_OOM_MB,2350,512,4096)
     M.CFG.RAM_OOM_STRIKES = bounded(M.CFG.RAM_OOM_STRIKES,3,1,20)
@@ -217,6 +219,13 @@ M.ST = {
     loopTripHoney    = 0,
     -- Deferred VFX Queue & Late-Folder Flags
     vfxQueue         = {},
+    queued           = {},
+    vfxDropped       = 0,
+    longGaps         = 0,
+    longestGap       = 0,
+    ramPeak          = 0,
+    ramSamples       = {},
+    ramIndex         = 0,
     vfxHead          = 1,
     vfxTail          = 0,
     hooks = {},
@@ -478,7 +487,12 @@ end
 
 function M.VFX.enqueue(inst)
     local st = M.ST
-    if BUS.isReconnecting or not inst or st.vfxTail - st.vfxHead + 1 >= 600 then return end
+    if BUS.isReconnecting or not inst or st.queued[inst] then return end
+    if st.vfxTail - st.vfxHead + 1 >= 600 then
+        st.vfxDropped = st.vfxDropped + 1
+        return
+    end
+    st.queued[inst] = true
     st.vfxTail = st.vfxTail + 1
     st.vfxQueue[(st.vfxTail-1)%600+1] = inst
 end
@@ -515,6 +529,7 @@ function M.VFX.drainQueue(budget)
         local index=(st.vfxHead-1)%600+1
         local obj = st.vfxQueue[index]
         st.vfxQueue[index] = nil
+        if obj then st.queued[obj] = nil end
         st.vfxHead = st.vfxHead + 1
         if obj then
             pcall(function()
@@ -559,7 +574,14 @@ function M.VFX.bind(key, root)
     if not conn then return end
     hooks[key] = {root = root, conn = conn}
     M.VFX.enqueue(root)
-    M.VFX.walk(root, M.VFX.enqueue)
+    -- Initial discovery already yields. Apply effects in place, reserving
+    -- the bounded queue for late arrivals instead of storing the whole tree.
+    local isCamera = key == "camera"
+    M.VFX.walk(root, function(obj)
+        if hooks[key] and hooks[key].root == root and not M.ST.queued[obj] then
+            M.VFX.stripObject(obj, not isCamera)
+        end
+    end)
 end
 
 M.VFX.playerHooks={}
@@ -665,7 +687,7 @@ function M.VFX.initOnce()
     M.U.connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
         M.VFX.bind("camera", workspace.CurrentCamera)
     end)
-    for _, plr in ipairs(M.S.Players:GetPlayers()) do pcall(M.VFX.hookOtherPlayer, plr) end
+    -- Defer the initial roster to the boot-only scan after client sync.
 end
 
 function M.VFX.runStaticMapStrip()
@@ -956,7 +978,7 @@ function M.DAILY.label(page)
     if not r then return "Measuring..." end
     if page==2 then
         local total=math.max(1,r.farm+r.convert+r.idle)
-        return string.format("Farm%.0f%% Conv%.0f%% Idle%.0f%%",100*r.farm/total,100*r.convert/total,100*r.idle/total)
+        return string.format("Farm %.0f%%   Conv %.0f%%   Idle %.0f%%",100*r.farm/total,100*r.convert/total,100*r.idle/total)
     elseif page==3 then
         local perMin=r.farm>0 and M.U.fmtNum(60*r.earned/r.farm) or "--"
         local avg=r.cycles>0 and math.floor(r.cycleSec/r.cycles).."s" or "--"
@@ -964,14 +986,22 @@ function M.DAILY.label(page)
     end
     local fps=M.ST.render3D and d.fps and string.format("%.1f",d.fps) or "N/A"
     local low=r.frameSec>0 and string.format("%.0f%%",100*r.lowSec/r.frameSec) or "--"
-    return "FPS "..fps.." Low "..low..(d.failed and " LOG!" or "")
+    return "FPS "..fps.." Low "..low..(d.failed and " LOG!" or "")..("   N:"..(M.ST.cornerCount or 0))
 end
 
 
 function M.UI.setStatusText(txt)
-    if M.UI.lbl and M.UI.lbl.Parent then
-        pcall(function() M.UI.lbl.Text = tostring(txt or "") end)
-    end
+    pcall(function()
+        local ui=M.UI
+        local text=tostring(txt or "")
+        if M.ST.bootStart and not BUS.atlasReady then
+            text=string.format("8.0.1 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+        end
+        if ui.lbl and ui.lbl.Parent and ui.message~=text then
+            ui.lbl.Text=text
+            ui.message=text
+        end
+    end)
 end
 
 function M.UI.build()
@@ -990,55 +1020,75 @@ function M.UI.build()
     sg.Parent = root
     local bar = Instance.new("Frame")
     bar.Name = "Pill"
-    bar.AnchorPoint = Vector2.new(1, 0)
-    bar.Position = UDim2.new(1, -8, 0, 114)
-    bar.Size = UDim2.new(0, 238, 0, 22)
-    bar.BackgroundColor3 = Color3.fromRGB(18, 22, 26)
-    bar.BackgroundTransparency = 0.15
+    bar.AnchorPoint = Vector2.new(1,0)
+    bar.Position = UDim2.new(1,-8,0,114)
+    bar.Size = UDim2.new(1,-16,0,22)
+    bar.BackgroundColor3 = Color3.fromRGB(15,23,36)
     bar.BorderSizePixel = 0
     bar.Parent = sg
+    local limit = Instance.new("UISizeConstraint")
+    limit.MaxSize = Vector2.new(326,22)
+    limit.Parent = bar
     local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 6)
+    corner.CornerRadius = UDim.new(0,7)
     corner.Parent = bar
-    local stroke = Instance.new("UIStroke")
-    stroke.Thickness = 1.2
-    stroke.Color = Color3.fromRGB(55, 200, 110)
-    stroke.Parent = bar
+
     local lbl = Instance.new("TextButton")
-    lbl.AutoButtonColor = false
     lbl.Name = "Telemetry"
     lbl.BackgroundTransparency = 1
-    lbl.Position = UDim2.new(0, 6, 0, 0)
-    lbl.Size = UDim2.new(1, -44, 1, 0)
-    lbl.Font = Enum.Font.Code
-    lbl.TextSize = 11
+    lbl.AutoButtonColor = false
+    lbl.Size = UDim2.new(1,-42,1,0)
+    lbl.Font = Enum.Font.SourceSansSemibold
+    lbl.TextSize = 14
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.TextColor3 = Color3.fromRGB(230, 240, 235)
-    lbl.Text = "BOOT..."
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.TextColor3 = Color3.fromRGB(240,245,255)
+    lbl.Text = "Starting..."
     lbl.Parent = bar
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0,63)
+    pad.Parent = lbl
+
+    local badge = Instance.new("TextLabel")
+    badge.Name = "Page"
+    badge.Active = false
+    badge.Position = UDim2.new(0,3,0,3)
+    badge.Size = UDim2.new(0,53,0,16)
+    badge.BackgroundColor3 = Color3.fromRGB(92,229,197)
+    badge.BorderSizePixel = 0
+    badge.TextColor3 = Color3.fromRGB(15,23,36)
+    badge.Font = Enum.Font.GothamBold
+    badge.TextSize = 10
+    badge.Text = "BOOT"
+    badge.Parent = bar
+    local tagCorner = Instance.new("UICorner")
+    tagCorner.CornerRadius = UDim.new(0,4)
+    tagCorner.Parent = badge
+
+    local btn = Instance.new("TextButton")
+    btn.Name = "Toggle3D"
+    btn.AnchorPoint = Vector2.new(1,0.5)
+    btn.Position = UDim2.new(1,-3,0.5,0)
+    btn.Size = UDim2.new(0,36,0,16)
+    btn.BackgroundColor3 = Color3.fromRGB(40,55,77)
+    btn.BorderSizePixel = 0
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextColor3 = Color3.fromRGB(92,229,197)
+    btn.Text = "[3D]"
+    btn.AutoButtonColor = false
+    btn.Parent = bar
+    local bCorner = Instance.new("UICorner")
+    bCorner.CornerRadius = UDim.new(0,4)
+    bCorner.Parent = btn
     M.U.connect(lbl.Activated, function()
         if not BUS.atlasReady or BUS.isReconnecting or not lbl.Parent then return end
-        M.ST.reportPage = ((M.ST.reportPage or 0) + 1) % 5
+        M.ST.reportPage = ((M.ST.reportPage or 0) + 1) % 6
         M.ST.showTrend = M.ST.reportPage == 1
         pcall(M.UI.refreshPill)
     end)
-    local btn = Instance.new("TextButton")
-    btn.Name = "Toggle3D"
-    btn.AnchorPoint = Vector2.new(1, 0.5)
-    btn.Position = UDim2.new(1, -3, 0.5, 0)
-    btn.Size = UDim2.new(0, 34, 0, 16)
-    btn.BackgroundColor3 = Color3.fromRGB(40, 95, 65)
-    btn.Font = Enum.Font.Code
-    btn.TextSize = 10
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Text = "[3D]"
-    btn.AutoButtonColor = true
-    btn.Parent = bar
-    local bCorner = Instance.new("UICorner")
-    bCorner.CornerRadius = UDim.new(0, 4)
-    bCorner.Parent = btn
     M.U.connect(btn.Activated, function()
-        if BUS.isReconnecting then return end
+        if BUS.isReconnecting or not BUS.atlasReady then return end
         local next3D = not M.ST.render3D
         if M.U.set3D(next3D) then
             M.ST.manual2DLocked = not next3D
@@ -1049,50 +1099,60 @@ function M.UI.build()
     end)
     M.UI.sg = sg
     M.UI.bar = bar
-    M.UI.stroke = stroke
+    M.UI.badge = badge
+    M.UI.mode,M.UI.tone,M.UI.tag,M.UI.message=nil,nil,nil,nil
     M.UI.lbl = lbl
     M.UI.btn = btn
+    M.UI.update3DBtn()
     end)
 end
 
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM"}
 function M.UI.update3DBtn()
-    if not M.UI.btn then return end
-    if M.ST.render3D then
-        M.UI.btn.Text = "[3D]"
-        M.UI.btn.BackgroundColor3 = Color3.fromRGB(40, 95, 65)
-    else
-        M.UI.btn.Text = M.ST.auto2DActive and "[2A]" or "[2D]"
-        M.UI.btn.BackgroundColor3 = Color3.fromRGB(55, 75, 130)
-    end
+    local ui,st=M.UI,M.ST
+    local mode=st.render3D and "[3D]" or (st.auto2DActive and "[2A]" or "[2D]")
+    if ui.mode==mode or not ui.btn or not ui.btn.Parent then return end
+    ui.btn.Text=mode
+    ui.btn.TextColor3=st.render3D and Color3.fromRGB(92,229,197)
+        or (st.auto2DActive and Color3.fromRGB(255,199,83) or Color3.fromRGB(155,199,255))
+    ui.mode=mode
 end
 
 function M.UI.refreshPill()
-    if not M.UI.lbl then return end
-    local st = M.ST
-    local rateStr = M.U.fmtNum(BUS.honeyPerHr) .. "/h"
-    local rcTag = st.rcConfirmed and " RC+" or ""
-    M.UI.lbl.Text = string.format(
-        "%s %s %s PT:%d%s",
-        st.currentFps > 0 and ("C"..st.currentFps) or "C?", M.U.fmtRam(st.lastRamMb), rateStr, st.pineCrowd, rcTag
-    )
-    if (st.reportPage or 0) >= 2 then
-        M.UI.lbl.Text = M.DAILY.label(st.reportPage)
+    local ui,st=M.UI,M.ST
+    if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
+    local page=st.reportPage or 0
+    local text
+    if page==5 then
+        local delta=st.ramDelta and string.format("%+dM",st.ramDelta) or "--"
+        text=string.format("%s P%s 5m%s G%d/%ds Q%d",M.U.fmtRam(st.lastRamMb),
+            M.U.fmtRam(st.ramPeak),delta,st.longGaps,math.floor(st.longestGap),st.vfxDropped)
+    elseif page>=2 then
+        text=M.DAILY.label(page)
     elseif st.showTrend then
-        local delta = st.rateChange and string.format("%+d%%", st.rateChange) or "--"
-        M.UI.lbl.Text = string.format("#%04d 5m %s/h %s", UID % 10000,
-            st.fastRate and M.U.fmtNum(st.fastRate) or "--", delta)
-    end
-    if st.loopTripped or st.stallSec >= M.CFG.STALL_RED_SEC then
-        M.UI.stroke.Color = Color3.fromRGB(235, 65, 65)
-        M.UI.bar.BackgroundColor3 = Color3.fromRGB(48, 16, 16)
-    elseif st.stallSec >= M.CFG.STALL_AMBER_SEC or st.auto2DActive or st.slowRate then
-        M.UI.stroke.Color = Color3.fromRGB(240, 175, 45)
-        M.UI.bar.BackgroundColor3 = Color3.fromRGB(42, 32, 14)
+        local delta=st.rateChange and string.format("%+d%%",st.rateChange) or "--"
+        text=string.format("#%04d   5m  %s/h   %s",UID%10000,st.fastRate and M.U.fmtNum(st.fastRate) or "--",delta)
     else
-        M.UI.stroke.Color = Color3.fromRGB(55, 200, 110)
-        M.UI.bar.BackgroundColor3 = Color3.fromRGB(18, 22, 26)
+        text=string.format("%s   %s   %s/h   PT:%d%s",st.currentFps>0 and ("C"..st.currentFps) or "C?",
+            M.U.fmtRam(st.lastRamMb),M.U.fmtNum(BUS.honeyPerHr),st.pineCrowd,st.rcConfirmed and "   RC+" or "")
     end
-    M.UI.update3DBtn()
+    if page==0 and st.bagHold and not st.routeTag then
+        text=(st.convertRequest and "HIVE? " or "KEEP ")..M.U.fmtNum(st.bagHold).." | "..text
+    elseif page==0 and st.routeTag then text=st.routeTag.." | "..text end
+    local tone=(st.loopTripped or st.stallSec>=M.CFG.STALL_RED_SEC) and 2
+        or ((st.stallSec>=M.CFG.STALL_AMBER_SEC or st.auto2DActive or st.slowRate) and 1 or 0)
+    local tag=ui.pages[page+1]
+    if tone>0 then tag="! "..tag end
+    if ui.tag~=tag then ui.badge.Text=tag; ui.tag=tag end
+    if ui.message~=text then ui.lbl.Text=text; ui.message=text end
+    if tone~=ui.tone then
+        ui.badge.BackgroundColor3=tone==2 and Color3.fromRGB(255,132,124)
+            or (tone==1 and Color3.fromRGB(255,199,83) or Color3.fromRGB(92,229,197))
+        ui.bar.BackgroundColor3=tone==2 and Color3.fromRGB(58,22,35)
+            or (tone==1 and Color3.fromRGB(47,34,22) or Color3.fromRGB(15,23,36))
+        ui.tone=tone
+    end
+    ui.update3DBtn()
 end
 
 function M.UI.showReconnectOverlay(reason, secondsLeft)
@@ -1194,7 +1254,11 @@ end
 
 function M.RECON.trigger(reason, mode)
     if M.RECON.active then return end
+    local optional=reason=="Zero Honey 30m" or reason=="Atlas Freeze 18m"
+    local was3D=M.ST.render3D
     M.RECON.active = true
+    M.RECON.cancellable = optional
+    if M.ST.convertRequest then pcall(M.GUARD.checkRequest,M.ST,os.clock(),nil) end
     BUS.isReconnecting = true
     BUS.atlasReady = false
     BUS.isConverting = false
@@ -1202,25 +1266,50 @@ function M.RECON.trigger(reason, mode)
     M.U.set3D(true)
     M.U.syncCap(true)
     task.spawn(function()
-        -- A one-shot final flush never holds the reconnect countdown.
-        M.U.disconnect(M.ST.honeyConn)
-        M.ST.honeyConn=nil
-        if M.DAILY.row then
-            if type(task.defer)=="function" then
-                pcall(task.defer,function() pcall(M.DAILY.stop) end)
-            else
-                pcall(M.DAILY.stop)
+        local function finishSession()
+            -- A one-shot final flush never holds the reconnect countdown.
+            M.U.disconnect(M.ST.honeyConn)
+            M.ST.honeyConn=nil
+            if M.DAILY.row then
+                if type(task.defer)=="function" then
+                    pcall(task.defer,function() pcall(M.DAILY.stop) end)
+                else
+                    pcall(M.DAILY.stop)
+                end
             end
+        end
+        if not optional then finishSession() end
+        local function cancelIfLoaded(previousStamp)
+            if not optional or M.U.getCoreStat("Pollen")==0 then return false end
+            if previousStamp then M.U.writeStr(M.ST.rejoinFile,tostring(previousStamp)) end
+            M.ST.lastActClock=os.clock()
+            -- A cancelled voluntary recovery must earn a fresh stall interval.
+            M.ST.stallAt,M.ST.stallSec,M.ST.stallAlerted=nil,0,false
+            M.ST.lastGuardAt,M.ST.guardWall=nil,nil
+            M.GUARD.clearMotion(M.ST)
+            M.RECON.cancellable=false
+            M.RECON.active,BUS.isReconnecting,BUS.atlasReady=false,false,true
+            pcall(function()
+                local root=M.U.guiRoot()
+                local ov=root and root:FindFirstChild("AtlasReconnectOverlay")
+                if ov and ov.Parent then ov:Destroy() end
+            end)
+            if was3D==false then M.U.set3D(false) end
+            M.U.syncCap()
+            return true
         end
         local waitSec, strikes = M.RECON.nextBackoff(mode or "normal")
         local label = (mode == "lock") and string.format("%s (x%d)", reason, strikes) or reason
         local deadline = os.clock() + (mode == "dead" and 1.5 or waitSec)
         while os.clock() < deadline do
+            if cancelIfLoaded() then return end
             M.UI.showReconnectOverlay(label, deadline - os.clock())
             task.wait(1)
         end
         local retryAt, floods = 0, 0
+        local counted=false
         while true do
+            if cancelIfLoaded() then return end
             local lastTp = tonumber(M.U.readStr(M.ST.rejoinFile) or "0") or 0
             local elapsed = os.time() - lastTp
             local waitFor = math.max(retryAt - os.clock(), elapsed >= 0 and M.CFG.TP_COOLDOWN_SEC - elapsed or 0)
@@ -1230,11 +1319,23 @@ function M.RECON.trigger(reason, mode)
             else
                 M.ST.tpFailed = false
                 M.ST.lastTpResult = nil
-                M.U.writeStr(M.ST.rejoinFile, tostring(os.time()))
                 M.UI.showReconnectOverlay("Teleporting...", 0)
                 retryAt = os.clock() + M.CFG.TP_COOLDOWN_SEC
+                if cancelIfLoaded() then return end
+                -- Keep the cross-launch cooldown, but restore the previous timestamp
+                -- if pollen changes during a yielding filesystem operation.
+                M.U.writeStr(M.ST.rejoinFile, tostring(os.time()))
+                if cancelIfLoaded(lastTp) then return end
                 local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
                 if not ok then M.ST.tpFailed = true end
+                -- Keep telemetry intact if a voluntary retry is cancelled.
+                if optional and ok and M.DAILY.row then
+                    if not counted then
+                        M.DAILY.row.rejoins=(M.DAILY.row.rejoins or 0)+1
+                        counted=true
+                    end
+                    pcall(M.DAILY.save,os.clock(),true)
+                end
                 for cd = M.CFG.TP_COOLDOWN_SEC, 1, -1 do
                     M.UI.showReconnectOverlay("Awaiting TP", cd)
                     task.wait(1)
@@ -1373,10 +1474,21 @@ function M.RC.isDisableKey(nk)
     return nk == "prog" or nk == "progblender" or nk == "autorejoin"
 end
 
+function M.RC.profile(t)
+    return type(t)=="table" and type(rawget(t,"autofarm"))=="table"
+        and type(rawget(t,"autoquest"))=="table" and type(rawget(t,"combat"))=="table"
+        and type(rawget(t,"toys"))=="table" and type(rawget(t,"vars"))=="table"
+        and type(rawget(t.toys,"progblender"))=="boolean" and type(rawget(t.autofarm,"field1"))=="string"
+end
+
 function M.RC.patchTable(tbl, depth, visited, live)
     if type(tbl) ~= "table" or depth > 4 or visited[tbl] then return false, false end
     visited[tbl] = true
     local changed, confirmed = false, false
+    if live and M.RC.profile(tbl) and type(rawget(tbl.vars,"cannon"))=="boolean" then
+        if not tbl.vars.cannon and pcall(function() tbl.vars.cannon=true end) then changed=tbl.vars.cannon==true end
+        confirmed=tbl.vars.cannon==true
+    end
     for k, v in pairs(tbl) do
         local key = M.RC.normKey(k)
         local rc = M.RC.isRedCannonKey(key)
@@ -1487,10 +1599,231 @@ end
 
 --====================================================================
 M.GUARD = {}
+-- Keep route diagnostics local. The progression script already reports count and sample time.
+function M.GUARD.routeCount(wall)
+    local s=BUS.progSummary
+    if type(s)~="string" then return end
+    local n=tonumber(s:match("^(%d+)/%d+B") or s:match("^(%d+)B%s*|"))
+    local seen=tonumber(s:match("| Seen=(%d+)"))
+    if n and n>=1 and n<=50 and seen and wall>=seen and wall-seen<=65 then return n end
+end
+
+function M.GUARD.routeStatus(st,tag)
+    if st.routeTag==tag then return end
+    st.routeTag=tag
+    if M.UI then pcall(M.UI.refreshPill) end
+end
+
+-- Never choose among multiple profiles. Only use an unambiguous, published Atlas settings table.
+function M.GUARD.routeConfig()
+    local found
+    for _,root in ipairs({env,_G}) do
+        if type(root)=="table" then
+            for _,name in ipairs({"AtlasConfig","AtlasSettings","Atlas","atlas"}) do
+                local a=rawget(root,name)
+                if type(a)=="table" then
+                    for _,key in ipairs({"self","Config","Settings","config","settings"}) do
+                        local t=key=="self" and a or rawget(a,key)
+                        if type(t)=="table" and M.RC.profile(t) and t.autofarm.enabled==true then
+                            if found and found~=t then return nil end
+                            found=t
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return found
+end
+
+function M.GUARD.restoreRoute(st)
+    local saved=st.routeSaved
+    if not saved then return true end
+    local clean=true
+    for i=#saved,1,-1 do
+        local v=saved[i]
+        -- Preserve any later edit made through the Atlas UI.
+        if rawget(v.tbl,v.key)==v.temp then
+            local ok=pcall(function() v.tbl[v.key]=v.old end)
+            if not ok or rawget(v.tbl,v.key)~=v.old then clean=false end
+        end
+    end
+    if clean then st.routeSaved=nil end
+    return clean
+end
+
+function M.GUARD.fallback(st,now)
+    local cfg=M.GUARD.routeConfig()
+    if not cfg then M.GUARD.routeStatus(st,"NO CFG"); return end
+    local farm=cfg.autofarm
+    if (farm.field1~="Pine Tree Forest" and farm.field1~="Bamboo Field") or farm.field2~="None" or farm.field3~="None" then
+        M.GUARD.routeStatus(st,"CHECK FIELD")
+        return
+    end
+    local target=farm.field1=="Bamboo Field" and "Blue Flower Field" or "Bamboo Field"
+    local saved={}
+    local function update(tbl,key,value)
+        if type(tbl)~="table" then return end
+        local old=rawget(tbl,key)
+        if type(old)~=type(value) or old==value then return end
+        saved[#saved+1]={tbl=tbl,key=key,old=old,temp=value}
+        tbl[key]=value
+        if rawget(tbl,key)~=value then error("profile did not accept change") end
+    end
+    st.routeSaved=saved
+    local ok=pcall(function()
+        update(cfg.autoquest,"enabled",false)
+        update(cfg.combat,"killvicious",false)
+        update(cfg.combat,"killAphid",false)
+        update(cfg.toys,"interrupt",false)
+        update(farm,"farmclouds",false)
+        update(farm,"farmmeteorshowers",false)
+        update(farm,"farmshowers",false)
+        update(farm,"field1",target)
+        if rawget(farm,"field1")~=target then error("no field change") end
+    end)
+    if not ok then
+        M.GUARD.restoreRoute(st)
+        M.GUARD.routeStatus(st,"CFG LOCK")
+        return
+    end
+    st.routeSince,st.routeTarget,st.routeFarm=now,target,farm
+    st.routeLabel=target=="Bamboo Field" and "BAMBOO" or "BLUE"
+    M.GUARD.routeStatus(st,st.routeLabel.."?")
+end
+
+function M.GUARD.inField(pos,name)
+    if not workspace then return nil end
+    local zones=workspace:FindFirstChild("FlowerZones")
+    local zone=zones and zones:FindFirstChild(name)
+    if not zone or not zone.Parent or not zone:IsA("BasePart") then return nil end
+    local p,size=zone.Position,zone.Size
+    return math.abs(pos.X-p.X)<=size.X/2 and math.abs(pos.Z-p.Z)<=size.Z/2 and math.abs(pos.Y-p.Y)<18
+end
+
+function M.GUARD.routeTick(st,now,wall,pos,pollen,moving)
+    local count=M.GUARD.routeCount(wall)
+    if st.routeSaved then
+        -- Missing progression data never proves that the gate is unlocked.
+        if count and count>=35 then
+            st.path=nil
+            if M.GUARD.restoreRoute(st) then
+                st.routeSince,st.routeTarget,st.routeCheck,st.routeFarm,st.routeLabel=nil,nil,nil,nil,nil
+                M.GUARD.routeStatus(st,nil)
+            else M.GUARD.routeStatus(st,"RESTORE?") end
+            return false
+        elseif st.routeSince and now>=(st.routeCheck or 0) then
+            st.routeCheck=now+6
+            local ok,inside=pcall(M.GUARD.inField,pos,st.routeTarget)
+            if not count then M.GUARD.routeStatus(st,"WAIT COUNT")
+            elseif rawget(st.routeFarm,"field1")~=st.routeTarget then M.GUARD.routeStatus(st,"FIELD EDIT")
+            elseif ok and inside then M.GUARD.routeStatus(st,st.routeLabel)
+            elseif now-st.routeSince>=90 then M.GUARD.routeStatus(st,"CHECK ROUTE")
+            else M.GUARD.routeStatus(st,st.routeLabel.."?") end
+        end
+    end
+    if not count or count>=35 then
+        st.path=nil
+        if count and count>=35 then M.GUARD.routeStatus(st,nil) end
+        return
+    end
+    local a=st.path
+    local d=a and pos-a.pos
+    if not a or now<a.last or now-a.last>4*M.CFG.FAST_TICK or d.X*d.X+d.Z*d.Z>144
+        or math.abs(d.Y)>10 or pollen<a.pollen or a.char~=st.character then
+        st.path={pos=pos,last=now,start=now,pollen=pollen,walk=0,char=st.character}
+        return
+    end
+    if moving then a.walk=a.walk+math.min(now-a.last,2*M.CFG.FAST_TICK) end
+    a.last=now
+    local elapsed=now-a.start
+    if elapsed>=M.CFG.NUDGE_AT_SEC and a.walk>=elapsed*0.65 and moving then
+        -- With gains, require 90s confined outside the configured field. Never reset
+        -- based on growing pollen. Zone lookups are bounded to one per 6s.
+        local gaining=pollen>a.pollen
+        if gaining or (st.routeSaved and elapsed>=90 and now>=(a.probe or 0)) then
+            if elapsed<90 or now<(a.probe or 0) then return false end
+            a.probe=now+6
+            local cfg=M.GUARD.routeConfig()
+            if not cfg then
+                M.GUARD.routeStatus(st,"NO CFG")
+                if gaining then return false end
+            else
+                local farm=cfg.autofarm
+                local inside=M.GUARD.inField(pos,farm.field1)
+                if inside then st.path=nil; return false end
+                if gaining and inside==nil then M.GUARD.routeStatus(st,"NO ZONE"); return false end
+                if inside==false and st.routeSaved and farm==st.routeFarm and st.routeTarget=="Bamboo Field"
+                    and farm.field1==st.routeTarget and now-st.routeSince>=90 then
+                    -- Reuse the saved field entry so restoration still points to Pine.
+                    for _,v in ipairs(st.routeSaved) do
+                        if v.tbl==farm and v.key=="field1" and v.temp==farm.field1 then
+                            rawset(farm,"field1","Blue Flower Field")
+                            v.temp=farm.field1
+                            st.routeTarget,st.routeLabel,st.routeSince=v.temp,"BLUE",now
+                            M.GUARD.routeStatus(st,"BLUE?")
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if not st.routeSaved and now>=(st.nextRouteTry or 0) then
+            st.nextRouteTry=now+120
+            M.GUARD.fallback(st,now)
+        end
+        if gaining then return false end
+        if elapsed>=M.CFG.RESET_AT_SEC then
+            st.path=nil
+            return true
+        end
+    elseif elapsed>=M.CFG.RESET_AT_SEC then
+        st.path=nil
+    end
+    return false
+end
+
+
+-- Unknown inventory never authorizes a voluntary loss of the character.
+function M.GUARD.emptyForRecovery()
+    return BUS.atlasReady and not BUS.isReconnecting and not BUS.isConverting
+        and not BUS.hiveBurstActive and M.U.getCoreStat("Pollen")==0
+end
+
+-- Ask Atlas to convert a qualifying bag. No forced movement or gameplay remote.
+function M.GUARD.askConvert(st,now,pollen)
+    if st.convertRequest or now<(st.nextBagRequest or 0) then return end
+    local capacity=M.U.getCoreStat("Capacity")
+    if not capacity or capacity<=0 or pollen<math.max(50,capacity*0.75) then return end
+    local cfg=M.GUARD.routeConfig()
+    local t=cfg and rawget(cfg,"convert")
+    if type(t)~="table" or rawget(t,"convertHoney")~=true then return end
+    local old=rawget(t,"convertHoneyAt")
+    local target=math.min(99,math.floor(100*pollen/capacity)-1)
+    if type(old)~="number" or not (old>target and old<=100) then return end
+    local req={tbl=t,old=old,temp=target,at=now,char=LP.Character}
+    rawset(t,"convertHoneyAt",target)
+    st.convertRequest=req
+    st.nextBagRequest=now+300
+end
+
+function M.GUARD.checkRequest(st,now,pollen)
+    local r=st.convertRequest
+    if not r then return end
+    if rawget(r.tbl,"convertHoneyAt")~=r.temp then
+        st.convertRequest=nil
+    elseif not pollen or pollen==0 or BUS.isConverting or BUS.hiveBurstActive or BUS.isReconnecting
+        or not BUS.atlasReady or LP.Character~=r.char or now<r.at or now-r.at>=45 then
+        rawset(r.tbl,"convertHoneyAt",r.old)
+        st.convertRequest=nil
+    end
+end
 
 function M.GUARD.clearMotion(st)
+    st.bagHold=nil
     st.stuckSec, st.idleTicks, st.stuckAt = 0, 0, nil
     st.nudgeDone, st.lastPos = false, nil
+    st.cornerAt,st.cornerPos,st.cornerDone=nil,nil,false
 end
 
 function M.GUARD.recordReset(st, now)
@@ -1508,10 +1841,17 @@ function M.GUARD.step()
     local st, cfg, now = M.ST, M.CFG, os.clock()
     if not BUS.atlasReady or BUS.isReconnecting then return end
     -- A suspended client cannot establish continuous immobility.
+    -- Pending requests are bounded even across scheduler gaps.
     local wall=os.time()
+    local gap=st.lastGuardAt and (now-st.lastGuardAt) or 0
+    if gap>cfg.FAST_TICK*2 then
+        st.longGaps=(st.longGaps or 0)+1
+        st.longestGap=math.max(st.longestGap or 0,gap)
+    end
     if (st.lastGuardAt and (now<st.lastGuardAt or now-st.lastGuardAt>4*cfg.FAST_TICK))
         or (st.guardWall and (wall<st.guardWall or wall-st.guardWall>4*cfg.FAST_TICK+1)) then
         M.GUARD.clearMotion(st)
+        st.path=nil
         st.lastPollen,st.lastConvertClock = -1,-math.huge
         -- Do not starve dead recovery or the independent 30s RAM sampler on a slow phone.
         if st.deadAt and now<st.deadAt then st.deadAt,st.rescued=now,nil end
@@ -1521,6 +1861,7 @@ function M.GUARD.step()
     if pollen and pollen < st.lastPollen then st.lastConvertClock = now end
     st.lastPollen = pollen or -1
     BUS.isConverting = now - st.lastConvertClock <= cfg.CONVERT_HOLD_SEC
+    if st.convertRequest then pcall(M.GUARD.checkRequest,st,now,pollen) end
     local char = LP.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -1537,6 +1878,7 @@ function M.GUARD.step()
         or state == Enum.HumanoidStateType.Dead or detached
     pcall(M.DAILY.sample,now,pollen,char,not unusable)
     if unusable then
+        st.path=nil
         M.GUARD.clearMotion(st)
         st.deadAt = st.deadAt or now
         st.deadSec = now - st.deadAt
@@ -1564,9 +1906,17 @@ function M.GUARD.step()
     end
     M.U.syncCap()
     if state == nil or st.resetAt or BUS.isConverting or BUS.hiveBurstActive or not honey or not pollen then
+        st.path=nil
         M.GUARD.clearMotion(st)
         return
     end
+    if hum.Sit or hum.PlatformStand or hrp.Anchored or hum.WalkSpeed<=0 then
+        st.path=nil
+        M.GUARD.clearMotion(st)
+        return
+    end
+    -- Independent of passive Honey income. No extra worker or game remote.
+    local routeOK,paceReset=pcall(M.GUARD.routeTick,st,now,wall,hrp.Position,pollen,hum.MoveDirection.Magnitude>0.15)
     if st.loopTripped then
         if st.earnedTotal - st.loopTripHoney < 1000 then return end
         st.loopTripped, st.resetTimes, st.resetIdx = false, {0,0,0}, 1
@@ -1575,6 +1925,7 @@ function M.GUARD.step()
         or state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
         or state == Enum.HumanoidStateType.Climbing
     if not intent then
+        st.cornerAt,st.cornerPos=nil,nil
         st.idleTicks = st.idleTicks + 1
         if st.idleTicks >= 3 then M.GUARD.clearMotion(st) end
         return
@@ -1582,14 +1933,38 @@ function M.GUARD.step()
     st.idleTicks = 0
     local pos = hrp.Position
     local delta = st.lastPos and pos - st.lastPos
-    if not delta or delta.X^2 + delta.Z^2 >= cfg.STUCK_XZ_DIST^2
-        or honey ~= st.stuckHoney or pollen ~= st.stuckPollen then
+    if not (routeOK and paceReset) and (not st.stuckAt or not delta or delta.X^2 + delta.Z^2 >= cfg.STUCK_XZ_DIST^2
+        or pollen ~= st.stuckPollen or (honey~=st.stuckHoney and hum.MoveDirection.Magnitude<=0.15)) then
         M.GUARD.clearMotion(st)
         st.lastPos, st.stuckHoney, st.stuckPollen, st.stuckAt = pos, honey, pollen, now
         return
     end
-    st.stuckSec = now - st.stuckAt
-    if st.stuckSec >= cfg.RESET_AT_SEC then
+    st.stuckSec = (routeOK and paceReset) and cfg.RESET_AT_SEC or now - st.stuckAt
+    -- More restrictive than the original 45s nudge. Idle, airborne, seated,
+    -- converting and suspended intervals cannot count as a corner.
+    local early=false
+    if not st.cornerDone and not st.nudgeDone and pollen==0 and now-st.lastConvertClock>cfg.CONVERT_HOLD_SEC
+        and state==Enum.HumanoidStateType.Running and hum.MoveDirection.Magnitude>0.15
+        and not hum.Sit and not hum.PlatformStand and hum.WalkSpeed>0 and not hrp.Anchored then
+        local offset=st.cornerPos and pos-st.cornerPos
+        if not offset or offset.X^2+offset.Z^2>2.25 or math.abs(offset.Y)>2 then
+            st.cornerPos,st.cornerAt=pos,now
+        elseif now-st.cornerAt>=cfg.CORNER_AT_SEC and now-(st.lastCornerTry or -math.huge)>=45
+            and st.stuckSec+cfg.FAST_TICK<cfg.NUDGE_AT_SEC then
+            early=true
+        end
+    else
+        st.cornerAt,st.cornerPos=nil,nil
+    end
+    local overdue=st.stuckSec>=cfg.RESET_AT_SEC
+    local loaded=overdue and pollen>0
+    if loaded then
+        st.bagHold=pollen
+        if st.lastBagTry and now>=st.lastBagTry and now-st.lastBagTry<cfg.NUDGE_AT_SEC then return end
+    end
+    if overdue and not loaded then
+        if pollen~=0 then return end
+        if state~=Enum.HumanoidStateType.Running or hum.MoveDirection.Magnitude<=0.15 then return end
         if BUS.isReconnecting or BUS.hiveBurstActive or BUS.isConverting or LP.Character ~= char
             or hum.Parent ~= char or hum.Health <= 0 then return end
         -- Recheck critical inputs at the point of reset.
@@ -1599,10 +1974,14 @@ function M.GUARD.step()
             return
         end
         M.GUARD.clearMotion(st)
+        st.path=nil
         st.resetAt = now
         M.U.syncCap()
         local ok, done = pcall(function()
             hum:SetStateEnabled(Enum.HumanoidStateType.Dead,true)
+            if LP.Character~=char or not char.Parent or hum.Parent~=char or hum.Health<=0
+                or hrp.Parent~=char or hrp.Anchored or hum.Sit or hum.PlatformStand
+                or not M.GUARD.emptyForRecovery() then return false end
             hum.Health = 0
             return hum.Health <= 0
         end)
@@ -1613,19 +1992,43 @@ function M.GUARD.step()
             st.resetAt = nil
             M.U.syncCap()
         end
-    elseif st.stuckSec >= cfg.NUDGE_AT_SEC and not st.nudgeDone then
-        st.nudgeDone, st.isNudging = true, true
+    elseif loaded or early or (st.stuckSec >= cfg.NUDGE_AT_SEC and not st.nudgeDone) then
+        st.isNudging = true
         M.U.syncCap()
         pcall(function()
             if not BUS.atlasReady or BUS.isReconnecting or BUS.isConverting or BUS.hiveBurstActive
                 or LP.Character ~= char or not char.Parent or hum.Parent ~= char or hum.Health <= 0 then return end
-            local side = Vector3.new(-hum.MoveDirection.Z, 0, hum.MoveDirection.X)
-            if side.Magnitude < 0.05 then side = Vector3.new(1, 0, 0) end
-            hum.Jump = true
-            hum:Move(side, false)
+            if hrp.Parent~=char or hrp.Anchored or hum.Sit or hum.PlatformStand or hum.WalkSpeed<=0
+                or M.U.getCoreStat("Pollen")~=pollen or M.U.getCoreStat("Honey")~=honey then return end
+            local dir=hum.MoveDirection
+            local side=Vector3.new(-dir.Z,0,dir.X)
+            if early or loaded then
+                if dir.Magnitude<=0.15 or hum:GetState()~=Enum.HumanoidStateType.Running then return end
+                -- Step diagonally away from the obstacle, leave the opposite side for 45s.
+                st.cornerSign=-(st.cornerSign or -1)
+                side=(side*st.cornerSign-Vector3.new(dir.X,0,dir.Z)*0.8)
+                if side.Magnitude<0.05 then return end
+                side=side.Unit
+            else
+                if side.Magnitude<0.05 then side=Vector3.new(1,0,0) end
+                if st.cornerDone then side=side*(-st.cornerSign) end
+            end
+            hum.Jump=true
+            hum:Move(side,false)
+            if loaded then
+                st.lastBagTry,st.nudgeDone=now,true
+                pcall(M.GUARD.askConvert,st,now,pollen)
+            elseif early then
+                st.cornerDone,st.lastCornerTry=true,now
+                st.cornerCount=(st.cornerCount or 0)+1
+            else
+                st.nudgeDone=true
+            end
             task.wait(0.45)
-            if LP.Character == char and char.Parent and hum.Parent == char and hum.Health > 0 then
-                hum:Move(Vector3.new(0, 0, 0), false)
+            if BUS.atlasReady and not BUS.isReconnecting and not BUS.hiveBurstActive and not BUS.isConverting
+                and LP.Character==char and char.Parent and hum.Parent==char and hum.Health>0
+                and hrp.Parent==char and not hrp.Anchored and not hum.Sit and not hum.PlatformStand then
+                hum:Move(Vector3.new(0,0,0),false)
             end
         end)
         st.isNudging = false
@@ -1733,11 +2136,10 @@ function M.TELEM.updateHoneyRing(now)
         if BUS.honeyPerHr < M.CFG.STALL_RATE_MIN then
             st.stallAt = st.stallAt or now
             st.stallSec = now - st.stallAt
-            if st.stallSec >= M.CFG.STALL_REJOIN_SEC and not BUS.isReconnecting
-                and not BUS.isConverting and not BUS.hiveBurstActive then
+            if st.stallSec >= M.CFG.STALL_REJOIN_SEC and M.GUARD.emptyForRecovery() then
                 pcall(M.U.sendWebhook,"Stall Rejoin (30m)", "Low rate for "..math.floor(st.stallSec).."s | "..tostring(BUS.progSummary),
                     {urgent=true,bypassCooldown=true})
-                M.RECON.trigger("Zero Honey 30m","normal")
+                if M.GUARD.emptyForRecovery() then M.RECON.trigger("Zero Honey 30m","normal") end
                 return
             end
             if st.stallSec >= M.CFG.STALL_RED_SEC and not st.stallAlerted then
@@ -1797,6 +2199,22 @@ function M.TELEM.checkRamAndFlush(now)
     local st = M.ST
     local mb = M.U.getRamMb()
     st.lastRamMb = mb or 0
+    if mb then
+        st.ramPeak=math.max(st.ramPeak,mb)
+        st.ramDelta=nil
+        local nearest=46
+        for _,sample in pairs(st.ramSamples) do
+            local distance=math.abs(now-sample.at-300)
+            if distance<nearest then
+                nearest=distance
+                st.ramDelta=math.floor(mb-sample.mb+0.5)
+            end
+        end
+        st.ramIndex=st.ramIndex%12+1
+        st.ramSamples[st.ramIndex]={at=now,mb=mb}
+    else
+        st.ramDelta=nil
+    end
     if mb and mb >= M.CFG.RAM_CRITICAL_MB then
         pcall(M.U.sendWebhook,"Critical OOM", "RAM "..M.U.fmtRam(mb).." | "..tostring(BUS.progSummary),
             {urgent=true,bypassCooldown=true})
@@ -1870,9 +2288,9 @@ function M.TELEM.checkRamAndFlush(now)
                 st.lastActPos = pos
                 st.lastActHoney = curH or st.lastActHoney
                 st.lastActPollen = curP or st.lastActPollen
-            elseif (now - st.lastActClock) >= M.CFG.FREEZE_REJOIN_SEC then
+            elseif (now - st.lastActClock) >= M.CFG.FREEZE_REJOIN_SEC and M.GUARD.emptyForRecovery() then
                 M.U.sendWebhook("Silent Freeze (18m)", "Zero activity for 18m | " .. tostring(BUS.progSummary), { urgent = true })
-                M.RECON.trigger("Atlas Freeze 18m", "normal")
+                if M.GUARD.emptyForRecovery() then M.RECON.trigger("Atlas Freeze 18m", "normal") end
                 return
             end
         end
@@ -1948,11 +2366,13 @@ end
 
 function M.BOOT.checkAtlasState(beforeSnap)
     local foundShell = false
+    local visited={}
     for _, parent in ipairs(M.BOOT.guiContainers()) do
         local okC, children = pcall(function() return parent:GetChildren() end)
         if okC and type(children) == "table" then
             for _, g in ipairs(children) do
-                if g:IsA("ScreenGui") and not beforeSnap[g] then
+                if g:IsA("ScreenGui") and not beforeSnap[g] and not visited[g] then
+                    visited[g]=true
                     local n = g.Name:lower()
                     if g.Name ~= "AtlasV6Status" and g.Name ~= "AtlasReconnectOverlay"
                         and not n:find("prog", 1, true)
@@ -1973,6 +2393,7 @@ function M.BOOT.checkAtlasState(beforeSnap)
                                         local key = SIDEBAR_KW[lt:gsub("[^%a]","")]
                                         if key and not matched[key] then
                                             matched[key], hits = true, hits + 1
+                                            if hasBrand and hits>=2 then return "full" end
                                         end
                                     end
                                 end
@@ -1986,6 +2407,12 @@ function M.BOOT.checkAtlasState(beforeSnap)
         end
     end
     return foundShell and "home_only" or "none"
+end
+
+-- Both existing workers park during voluntary recovery. No replacement tasks.
+function M.BOOT.workerReady()
+    while BUS.isReconnecting and M.RECON.cancellable do task.wait(0.5) end
+    return not BUS.isReconnecting and BUS.atlasReady
 end
 
 function M.BOOT.cancelTimer()
@@ -2019,6 +2446,8 @@ function M.BOOT.run()
     M.U.syncCap(true)
     M.UI.build()
     pcall(M.RECON.hook)
+    M.ST.bootStart=bootStart
+    M.UI.setStatusText("PREP VFX")
     pcall(M.VFX.initOnce)
     if abortBoot() then return end
     M.U.connect(LP.CharacterRemoving, function(char)
@@ -2059,8 +2488,21 @@ function M.BOOT.run()
         return
     end
     M.U.hideCoreGui()
-    -- 3. Deterministic per-UserId launch stagger (0s..17.5s across 8 instances)
-    local bootDelay = SLOT * 2.5
+    M.UI.setStatusText("BEE VFX")
+    -- One finite pass. Heavy servers must not delay the loader.
+    task.defer(function()
+        if BUS.isReconnecting then return end
+        pcall(M.VFX.ensureFolderHooks)
+        pcall(function()
+            for _,plr in ipairs(M.S.Players:GetPlayers()) do
+                if BUS.isReconnecting then break end
+                if plr.Parent then pcall(M.VFX.hookOtherPlayer,plr) end
+            end
+        end)
+    end)
+    if abortBoot() then return end
+    -- 3. Deterministic per-UserId launch stagger (0s..19.3s across 8 instances)
+    local bootDelay = SLOT * 2.5 + (math.floor(UID / 8) % 10) * 0.2
     if bootDelay > 0 then
         M.UI.setStatusText(string.format("STAGGER %ds...", math.ceil(bootDelay)))
         task.wait(bootDelay)
@@ -2070,12 +2512,15 @@ function M.BOOT.run()
     pcall(M.RC.patchJsonPreBoot)
     if abortBoot() then return end
     -- 5. Hardened Atlas loader (timeout + cache fallback + Home-Only guard)
-    local beforeSnap = M.BOOT.snapshotGuis()
+    local beforeSnap
     local chunk, candidate, cached, usingCache
-    local retryGaps = {10, 15, 20, 25}
+    local retryGaps = {3, 5, 8, 10}
+    local function fetchBudget()
+        return limit-(os.clock()-bootStart)-M.CFG.SETTLE_AFTER_LOAD-45
+    end
     local fallbackFlag = "atlas_fallback_"..tostring(UID)..".txt"
     local lastFailure = tonumber(M.U.readStr(fallbackFlag) or "0") or 0
-    if os.time() - lastFailure >= 0 and os.time() - lastFailure < 600 then
+    if lastFailure > 0 and os.time() - lastFailure >= 0 and os.time() - lastFailure < 600 then
         cached = M.U.readStr(M.CFG.CACHE_FILE)
         chunk = M.U.compileLua(cached)
         usingCache = chunk ~= nil
@@ -2085,24 +2530,37 @@ function M.BOOT.run()
         if abortBoot() then return end
         if chunk then break end
         M.UI.setStatusText(string.format("LOAD ATLAS %d/%d",attempt,M.CFG.MAX_LOAD_ATTEMPTS))
-        local ok, src = M.U.httpGetTimeout(M.CFG.ATLAS_URL,15)
+        local budget=fetchBudget()
+        if attempt>1 and budget<2 then break end
+        local ok, src = M.U.httpGetTimeout(M.CFG.ATLAS_URL,math.min(15,math.max(2,budget)))
         if abortBoot() then return end
         if ok then
             chunk = M.U.compileLua(src)
             if chunk then candidate = src end
         end
-        if not chunk then
-            cached = cached or M.U.readStr(M.CFG.CACHE_FILE)
+        if not chunk and cached==nil then
+            cached = M.U.readStr(M.CFG.CACHE_FILE) or false
             chunk = M.U.compileLua(cached)
             usingCache = chunk ~= nil
         end
         if chunk then break end
-        if attempt < M.CFG.MAX_LOAD_ATTEMPTS then task.wait(retryGaps[attempt] or 25) end
+        if attempt < M.CFG.MAX_LOAD_ATTEMPTS then
+            local delay=math.min(retryGaps[attempt] or 10,fetchBudget()-2)
+            if delay<=0 then break end
+            task.wait(delay)
+        end
     end
     if abortBoot() then return end
     if not chunk then M.RECON.trigger("Atlas Load Failed","normal") return end
-    if usingCache then M.UI.setStatusText("CACHE ATLAS") end
+    beforeSnap=M.BOOT.snapshotGuis()
+    cached=nil
+    M.UI.setStatusText(usingCache and "CACHE ATLAS" or "EXEC ATLAS")
     -- Never execute a second chunk in a partially initialized client.
+    if abortBoot() then return end
+    if os.clock()+M.CFG.SETTLE_AFTER_LOAD+1>=bootStart+limit then
+        M.RECON.trigger("Boot budget exhausted","normal")
+        return
+    end
     local failed, opened, sawShell = false, false, false
     task.spawn(function()
         if abortBoot() then return end
@@ -2113,12 +2571,14 @@ function M.BOOT.run()
             if BUS.atlasReady and not BUS.isReconnecting then M.RECON.trigger("Atlas runtime","normal") end
         end
     end)
-    local deadline = os.clock() + 40
+    local uiLimit=bootStart+limit-M.CFG.SETTLE_AFTER_LOAD-1
+    local deadline=math.min(uiLimit,os.clock()+60)
     while not failed and not BUS.isReconnecting and os.clock() < deadline do
+        pcall(M.VFX.drainQueue,40)
         local ok, state = pcall(M.BOOT.checkAtlasState, beforeSnap)
         if ok and state == "full" then opened = true break end
         if ok and state == "home_only" and not sawShell then
-            sawShell, deadline = true, os.clock() + M.CFG.SIDEBAR_WAIT_SEC
+            sawShell, deadline = true, math.min(uiLimit,math.max(deadline,os.clock() + M.CFG.SIDEBAR_WAIT_SEC))
             M.UI.setStatusText("ATLAS TABS WAIT")
         end
         task.wait(1.5)
@@ -2144,12 +2604,14 @@ function M.BOOT.run()
     if candidate and candidate ~= M.U.readStr(M.CFG.CACHE_FILE) then
         M.U.writeStr(M.CFG.CACHE_FILE, candidate)
     end
+    beforeSnap,candidate=nil,nil
     pcall(M.RC.postBootOneShot)
     pcall(M.TELEM.observeHoney)
     if abortBoot() then return end
     if failed then M.RECON.trigger("Atlas runtime","normal") return end
     M.ST.lastActClock = os.clock()
     M.ST.readyAt = M.ST.lastActClock
+    M.ST.bootStart=nil
     if abortBoot() then return end
     M.BOOT.cancelTimer()
     BUS.atlasReady = true
@@ -2159,7 +2621,7 @@ function M.BOOT.run()
     end
     -- Only these two periodic workers belong to master.
     task.spawn(function()
-        while not BUS.isReconnecting do
+        while M.BOOT.workerReady() do
             local start = os.clock()
             local ok = pcall(M.GUARD.step)
             if not ok then
@@ -2167,26 +2629,26 @@ function M.BOOT.run()
                 M.ST.isNudging = false
                 M.U.syncCap()
             end
-            if M.ST.reportPage == 4 then pcall(M.UI.refreshPill) end
+            if M.ST.reportPage == 4 or M.ST.reportPage == 5 then pcall(M.UI.refreshPill) end
             pcall(M.VFX.drainQueue,40)
             task.wait(math.max(0.05, M.CFG.FAST_TICK - (os.clock() - start)))
         end
     end)
     task.spawn(function()
         pcall(M.DAILY.start)
-        while not BUS.isReconnecting do
+        while M.BOOT.workerReady() do
             local now = os.clock()
             pcall(M.TELEM.updateHoneyRing,now)
             pcall(M.TELEM.countPineTreeCrowd)
             pcall(M.TELEM.checkRamAndFlush,now)
-            if BUS.isReconnecting then return end
+            if not M.BOOT.workerReady() then return end
             pcall(M.DAILY.save,now,false)
             pcall(M.UI.refreshPill)
             pcall(M.VFX.ensureFolderHooks)
             task.wait(math.max(1, M.CFG.SLOW_TICK - (os.clock() - now)))
         end
     end)
-    pcall(M.VFX.runStaticMapStrip)
+    if not BUS.isReconnecting then pcall(M.VFX.runStaticMapStrip) end
 end
 
 local okBoot = pcall(M.BOOT.run)
