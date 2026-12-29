@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.9.3 | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.9.5 | Zero Blender RJ + Blueberry floors | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -1607,7 +1607,7 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
         if type(stats)~="table"
             or not P.readOwned(stats,"Bubble Mask",nil) or P.readOwned(stats,"Diamond Mask",nil)
             or cat~="Accessory" or slot~="Hat" or expectedCost~=P.DIAMOND_MASK.cost
-            or not P.hasAllMats(stats.Eggs,P.DIAMOND_MASK.mats) then return false end
+            or not P.hasAllMats(P.maskInventory(stats.Eggs),P.DIAMOND_MASK.mats) then return false end
     elseif itemName=="Hiking Boots" or itemName=="Belt Bag" then
         local gear=itemName=="Hiking Boots" and P.PRO_SHOP[1] or P.PRO_SHOP[2]
         if cat~="Accessory" or slot~=gear.slot or expectedCost~=gear.cost
@@ -1668,6 +1668,7 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
         end
         if slot == "Sprinkler" and lastCat then P.ST.workingSprinklerCat = lastCat end
         P.ST.payloadCursor[itemName] = nil
+        if itemName=="Diamond Mask" then P.ST.maskNote=nil end
         P.ST.progress=nil
         P.recordSuccess(itemName)
         return true
@@ -1682,6 +1683,12 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
             P.recordSuccess(itemName)
             return true
         end
+    end
+    if itemName=="Diamond Mask" then
+        local note=not ok and "Call error" or (res==false and "Rejected") or (poor and "Unaffordable")
+            or (locked and "Requirement") or ((not okV or type(fresh)~="table") and "Stats unavailable") or "Not confirmed"
+        P.ST.maskNote=note
+        P.setHUD("Dia | "..note,true)
     end
     P.recordFail(itemName, locked and P.CFG.BACKOFF_MAX_SEC or (poor and 60 or nil))
     return false
@@ -2397,6 +2404,32 @@ end
 --====================================================================
 -- 5. LADDER EVALUATOR + STRICT PRIORITY EQUIPMENT HONEY RESERVE
 --====================================================================
+-- Only the Diamond Mask uses this view. Never sum alternate names or
+-- expose a higher balance to a lower-priority purchase.
+P.maskKeys={
+    BlueExtract={"BlueExtract","Blue Extract","BlueExtracts","Blue Extracts"},
+    Oil={"Oil","Oils"}, Glitter={"Glitter","Glitters"},
+    Diamond={"Diamond","DiamondEgg","Diamond Egg","DiamondEggs","Diamond Eggs"},
+    ComfortingVial={"ComfortingVial","Comforting Vial","ComfortingVials","Comforting Vials","Comforting Nectar Vial","ComfortingNectarVial"},
+}
+function P.maskInventory(eggs)
+    local view={}
+    if type(eggs)~="table" then return view end
+    for name,aliases in pairs(P.maskKeys) do
+        local best=0
+        for _,key in ipairs(aliases) do
+            local n=tonumber(eggs[key])
+            if n and n>best and n%1==0 then best=n end
+        end
+        if best==0 then
+            local n=P.getItemCount(eggs,name)
+            if n and n>0 and n%1==0 then best=n end
+        end
+        view[name]=best
+    end
+    return view
+end
+
 function P.hasAllMats(eggs, mats, extraLock)
     if not mats then return true end
     for mat, req in pairs(mats) do
@@ -2618,7 +2651,9 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
     local hasBubble  = P.bubbleDone(stats)
     local hasDiamond = P.hasOwned(stats, "Diamond Mask", "Hat")
     local hasPorc    = P.hasOwned(stats, "Porcelain Dipper", "Collector") and P.hasOwned(stats, "Porcelain Port-O-Hive", "Container")
-    local diamondEggs = P.getItemCount(eggs, "Diamond")
+    local maskBag=eggs
+    if not hasDiamond and filledBees>=P.GEAR_GATE["Diamond Mask"] then maskBag=P.maskInventory(eggs) end
+    local diamondEggs = P.getItemCount(maskBag, "Diamond")
     local diamondEggStall = hasBubble and (filledBees >= P.GEAR_GATE["Diamond Mask"]) and (not hasDiamond) and (diamondEggs < 5)
     local buckoQuests = P.getBuckoQuests(stats)
     local beltHold=P.beltPending(stats,filledBees)
@@ -2696,7 +2731,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             end
             local bypassed = false
             if step.isDiamondMask and not diamondEggStall and P.isBackedOff(step.name) then
-                if P.hasAllMats(eggs,step.mats) then firstHoneyLock=step end
+                if P.hasAllMats(maskBag,step.mats) then firstHoneyLock=step end
                 firstLabel=firstLabel or "Diamond Mask retry"
                 break
             end
@@ -2744,7 +2779,8 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local lockedBase = extraLock and extraLock.Honey or 0
                 local reqHoney = (step.cost or 0) + lockedBase
 
-                local matsOK = P.hasAllMats(eggs, step.mats, extraLock)
+                local inventory=step.isDiamondMask and maskBag or eggs
+                local matsOK = P.hasAllMats(inventory, step.mats, extraLock)
                 if filledBees<25 then
                     if beltHold then break end
                     -- Keep one egg funded and never place a pre-25 hive under a gear lock.
@@ -2792,7 +2828,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                     end
                 else
                     local need=not badgeOK and (unknownBadges and "Badge data pending" or "Badge gate") or (not questOK and ("Bucko "..buckoQuests.."/"..step.minBuckoQuests))
-                    firstLabel = firstLabel or (step.name .. ": " .. (need or P.getTopBottleneck(eggs, step.mats, extraLock)))
+                    firstLabel = firstLabel or (step.name .. ": " .. (need or P.getTopBottleneck(inventory, step.mats, extraLock)))
                     -- If bot has 5/5 Diamond Eggs (not stalled on eggs) and is waiting on Diamond Mask mats, do NOT fall through to Phase 3-5!
                     if step.phase==1 or step.isCocoGear or step.slot=="RightGuard" or (step.isDiamondMask and not diamondEggStall) then
                         break
@@ -2804,7 +2840,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
 
     if beltHold then
         firstHoneyLock=firstHoneyLock or P.PETAL
-        firstLabel="Belt 15B | "..(firstLabel or "Check mats")
+        if hasDiamond or not hasBubble then firstLabel="Belt 15B | "..(firstLabel or "Check mats") end
     end
     local cap=P.getSlotBracketCap(stats)
     local fallback = filledBees<cap and ("Hive "..filledBees.."/"..cap.."B") or (filledBees>=50 and "50 bees" or "Gear check")
@@ -2910,7 +2946,7 @@ function P.getBlenderPhase(stats, eggs)
     return 4
 end
 
--- Only a named, unowned Elite can request the zero-RJ exception.
+-- Elite goals track total purchase costs separately from Blender eligibility.
 -- Never treat the Diamond Mask's 250 missing extracts as a guard order.
 function P.eliteGoals(stats,count)
     if not P.CFG.AUTO_GUARDS or count<20 or not P.hasOwned(stats,"Honey Dipper","Collector") then return end
@@ -2949,7 +2985,7 @@ function P.beltJellyNeed(stats,info)
         elseif missing("BlueExtract",100) then recipe="BlueExtract" end
     end
     if not recipe then return 0 end
-    return P.getBlenderReserve(stats,2,"RoyalJelly",recipe,false)+P.RECIPES[recipe].mats.RoyalJelly
+    return P.RECIPES[recipe].mats.RoyalJelly
 end
 
 function P.guardProgress(stats,info,stock,planned)
@@ -2994,27 +3030,18 @@ function P.guardProgress(stats,info,stock,planned)
 end
 
 function P.getBlenderReserve(stats, bPhase, ing, recipeKey, dLock, elite)
-    if elite and elite.key==recipeKey and not elite.locked and elite.missing>0 then
-        if ing=="RoyalJelly" then return elite.otherPurchase or 0 end
-        if ing==elite.fruit then return elite.held end
-    end
-    local hasBubble = ing == "Blueberry" and P.bubbleDone(stats)
+    -- All phases, including Elite orders. Batch size and HUD share this rule.
+    if ing=="RoyalJelly" or ing=="Blueberry" then return 0 end
+    if elite and elite.key==recipeKey and not elite.locked and elite.missing>0
+        and ing==elite.fruit then return elite.held end
     local hasCobalt = ing == "Glitter" and recipeKey == "StarJelly" and P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
     local hasCoco = ing == "Coconut" and P.hasOwned(stats, "Coconut Clogs", "Boots")
         and P.hasOwned(stats, "Coconut Canister", "Container")
     local res = 0
-    if ing == "Blueberry" then res = hasBubble and 100 or 550
-    elseif ing == "Strawberry" or ing == "SunflowerSeed" or ing == "Pineapple" then res = 100
+    if ing == "Strawberry" or ing == "SunflowerSeed" or ing == "Pineapple" then res = 100
     elseif ing == "Coconut" then res = hasCoco and 25 or 160
     elseif ing == "MagicBean" then res = 15
     elseif ing == "Gumdrops" then res = 100
-    elseif ing == "RoyalJelly" then
-        if bPhase<4 and (recipeKey=="BlueExtract" or recipeKey=="RedExtract") then
-            -- No speculative stock floor. Keep only the actual cost of ready guards.
-            local blue,red=P.eliteGoals(stats,P.ST.lastFilledBees or 0)
-            if blue and blue.missing==0 then res=res+P.GUARDS[1].mats.RoyalJelly end
-            if red and red.missing==0 then res=res+P.GUARDS[2].mats.RoyalJelly end
-        else res=(bPhase>=4) and 5000 or 500 end
     elseif ing == "Neonberry" or ing == "SoftWax" then res = (bPhase >= 4) and 0 or 10
     elseif ing == "Glitter" and recipeKey == "StarJelly" then res = hasCobalt and 50 or 75 end
 
@@ -3370,11 +3397,6 @@ function P.runBlender(blenderEvent, statsEvent, stats)
     local blue,red
     if not P.beltPending(stats,P.ST.lastFilledBees) then
         blue,red=P.eliteGoals(stats,P.ST.lastFilledBees)
-    end
-    -- The zero-reserve exception never consumes a completed Elite Blue purchase.
-    if red and blue and not blue.locked and blue.missing==0
-        and P.hasAllMats(eggs,P.GUARDS[1].mats,dLock and P.DIAMOND_LOCK or nil) then
-        red.otherPurchase=P.GUARDS[1].mats.RoyalJelly
     end
     if bPhase==1 then P.mountainQueue(stats,queue,blue,red,dLock) end
     local function addElite(g,first)
@@ -3913,7 +3935,20 @@ task.spawn(function()
                 elseif filledBees<25 and not honeyLocked and (not buyStep or buyStep.phase==1) then
                     hint=P.hatHint(stats,hiveInfo,honey,guard)
                 end
-                P.setHUD(hint and (countTag.." | "..hint..hTag) or summaryStr)
+                local display=hint and (countTag.." | "..hint..hTag) or summaryStr
+                if filledBees>=36 and slotCap==36 then
+                    local missing=activeLabel:match("^Diamond Mask: (.+)$")
+                    if missing then display="Dia | "..missing.." | "..filledBees.."B"
+                    elseif diamondEggStall then display="Dia | "..activeLabel
+                    elseif activeLabel=="Diamond Mask retry" then
+                        display="Dia | "..(P.ST.maskNote or "Retry").." "..math.ceil((P.ST.backoffUntil["Diamond Mask"] or 0)-os.clock()).."s"
+                    elseif buyStep==P.DIAMOND_MASK then
+                        display="Dia | "..(hiveInfo.guardCountIncomplete and "Hive incomplete" or P.ST.maskNote or "Ready")
+                    elseif honeyLockStep==P.DIAMOND_MASK then
+                        display="Dia | Need "..P.fullHoney(math.max(0,P.DIAMOND_MASK.cost-honey)).." Honey"
+                    end
+                end
+                P.setHUD(display)
                 if P.ST.view==2 or P.ST.view==3 or P.ST.view==5 then pcall(P.refreshHUDVisual) end
 
                 local planSeq=P.ST.actionSeq
