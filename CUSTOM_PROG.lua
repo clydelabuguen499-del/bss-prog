@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.9.5 | Zero Blender RJ + Blueberry floors | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.9.7 | Exact Blender RJ | Zero Blender RJ + Blueberry floors | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -39,7 +39,8 @@ P.CFG = {
     RESERVE_STINGERS_FOR_VICIOUS = true, -- Protect 250 Stingers from Cobalt/Crimson while Vicious Bee is unowned
     AUTO_EQUIP_BEST_GEAR     = true,  -- Re-equip higher-tier owned gear if respawn/lag left old gear equipped
     AUTO_RJ_BASIC_BEES       = true,  -- Safe Auto-RJ ONLY on confirmed ungifted Basic Bees
-    AUTO_BUY_SURPLUS_RJ      = true,  -- Surplus-only RJ buyer (25B+, strictly above reservedHoney)
+    AUTO_BUY_BLENDER_RJ      = true,  -- Only the missing jelly for one eligible craft
+    AUTO_BUY_SURPLUS_RJ      = false,  -- Surplus-only RJ buyer (25B+, strictly above reservedHoney)
     RJ_TARGET_STOCK          = 600,   -- Keep RJ topped up for Blender + Basic-only rolling
     AUTO_BASELINE_BEE_LEVEL = true,
     AUTO_TREATS              = true,  -- Regular Treats ONLY (Vicious Lv12 -> Overflow 10/12/15)
@@ -778,6 +779,14 @@ function P.readyEventEggs(eggs,info)
     return queue
 end
 
+-- Resolve a positive material alias even when the canonical key is zero.
+-- Do not add counters together or change egg identity / ticket precedence.
+P.blendMaterials={}
+for key,recipe in pairs(P.RECIPES) do
+    P.blendMaterials[key]=true
+    for ingredient in pairs(recipe.mats) do P.blendMaterials[ingredient]=true end
+end
+
 function P.getItemCount(eggs, name)
     if type(eggs) ~= "table" or not name then return 0 end
     if P.EVENT_HATCH_EGGS[name] then
@@ -785,20 +794,21 @@ function P.getItemCount(eggs, name)
         if key then return tonumber(eggs[key]) end
     end
     -- A zero canonical counter can coexist with a populated alias.
-    if name=="ComfortingVial" or (type(name)=="string" and name:match("BeeJelly$")) then
+    if name=="RoyalJelly" or name=="ComfortingVial" or (type(name)=="string" and name:match("BeeJelly$")) then
         local best=tonumber(eggs[name]) or 0
         for _,key in ipairs(P.ITEM_ALIASES[name] or {}) do best=math.max(best,tonumber(eggs[key]) or 0) end
         if best>0 then return best end
     end
     local direct = tonumber(eggs[name])
-    if direct then return direct end
+    if direct and (direct~=0 or not P.blendMaterials[name]) then return direct end
     local aliases = P.ITEM_ALIASES[name]
     if aliases then
         for _, ak in ipairs(aliases) do
             local av = tonumber(eggs[ak])
-            if av then return av end
+            if av and (av~=0 or not P.blendMaterials[name]) then return av end
         end
     end
+    if direct==0 then return 0 end
     local target = P.normStr(name)
     -- Build the fallback index lazily, once per read-only planning pass.
     -- Preserve exact-key and alias precedence, including the first normalized match.
@@ -2080,6 +2090,7 @@ function P.describeRJ(info,stock,dist,near,safe,bound,eggFirst)
     elseif n==0 then
         reason=info.coolingBasic>0 and "Cell cooldown" or (info.protectedBasic>0 and "Gifted/data lock" or "No Basic")
     elseif stock<1 then reason="No jelly"
+    elseif stock<=(info.blendNeed or 0) then reason="Blend goal "..info.blendNeed
     elseif stock<=(info.guardNeed or 0) then reason=(info.beltRJ or 0)>0 and ("Blend goal "..info.beltRJ) or "Elite Guard goal"
     elseif P.isBackedOff("RJBasic") then reason="Retry "..math.ceil(st.backoffUntil.RJBasic-os.clock()).."s"
     elseif not st.lastPollen then reason="No pollen stats"
@@ -2359,8 +2370,117 @@ function P.runAutoEventBees(itemEvent, statsEvent, stats, eggs, hiveInfo, toyEve
     return false
 end
 
+-- A missing counter can mean zero. A malformed or conflicting counter is unknown.
+function P.readBlendRJ(eggs)
+    if type(eggs)~="table" then return nil end
+    local seen
+    for _,key in ipairs(P.ITEM_ALIASES.RoyalJelly) do
+        if eggs[key]~=nil then
+            local n=tonumber(eggs[key])
+            if not n or n<0 or n%1~=0 then return nil end
+            if n>0 then
+                if seen and seen~=n then return nil end
+                seen=n
+            end
+        end
+    end
+    local count=seen or P.getItemCount(eggs,"RoyalJelly")
+    if count>=0 and count%1==0 then return count end
+end
+
+function P.blendBudget(step,reserved,price,floor)
+    return math.max(reserved,price or 0,step and ((floor or reserved)+step.cost) or 0)
+end
+
+-- Compare each source to its own baseline. Polling uses the existing main loop.
+function P.checkBlendRJ(stats)
+    local st=P.ST
+    local tx=st.rjReceipt
+    if not tx then return false end
+    local localH=P.readLocal("Honey")
+    local serverH=type(stats)=="table" and tonumber(stats.Honey) or nil
+    if (localH and localH<tx.honey) or (serverH and tx.server and serverH<tx.server) then tx.debit=true end
+    local count=type(stats)=="table" and P.readBlendRJ(stats.Eggs)
+    if not count then return false end
+    local gained=count-tx.before
+    if gained>=tx.qty then
+        st.rjReceipt=nil
+        P.recordSuccess("BuyRJ")
+        st.blenderDoneAt=os.clock()+P.CFG.ACTION_COOLDOWN
+        st.blenderTrack.nextOrder=true
+        P.blendStatus(tx.recipe.." | RJ ready")
+        P.setHUD("Bought "..gained.." RJ (Blend)",true)
+        return true
+    end
+    if gained>0 then tx.partial=true end
+    if tx.debit or tx.partial or gained~=0 or not localH or (tx.server and not serverH) then return false end
+    if localH==tx.honey and serverH==tx.server then tx.unchanged=true end
+    -- Earned Honey during an explicit rejection does not imply a purchase.
+    -- Only switch spelling when both balances and inventory were unchanged.
+    if not P.isBackedOff("BuyRJ") and (tx.unchanged or tx.rejected) then
+        if tx.unchanged then st.payloadCursor.BuyRJ=tx.name=="RoyalJelly" and 2 or 1 end
+        st.rjReceipt=nil
+        st.blendRJKey=nil
+    end
+    return false
+end
+
+function P.buyExactRJRemote(itemEvent,statsEvent,qty,beforeRJ,protectedHoney,recipe)
+    local st=P.ST
+    if not P.CFG.AUTO_BUY_BLENDER_RJ or not P.CFG.AUTO_BLENDER or not P.actionReady()
+        or st.rjReceipt or P.isBackedOff("BuyRJ") or not itemEvent or not itemEvent.Parent
+        or not statsEvent or not statsEvent.Parent or type(qty)~="number" or qty%1~=0 or qty<1 or qty>50
+        or type(beforeRJ)~="number" or beforeRJ<0 or beforeRJ%1~=0
+        or type(protectedHoney)~="number" or not (protectedHoney>=0) then return false end
+    local seq=st.actionSeq
+    local started,wall=os.clock(),os.time()
+    local ok,live=pcall(P.callRemote,statsEvent)
+    if os.clock()-started>P.CFG.IDLE_CYCLE_INTERVAL or math.abs(os.time()-wall)>P.CFG.IDLE_CYCLE_INTERVAL+1
+        or not ok or type(live)~="table" or type(live.Eggs)~="table" or P.blendRead(live)~=0
+        or not P.ready() or P.readBlendRJ(live.Eggs)~=beforeRJ then return false end
+    local key,amount,shortage,need=P.blendPlan(live,true)
+    if not key or (recipe and key~=recipe) or need~=qty then return false end
+    local beforeHoney=P.readLocal("Honey")
+    local serverH=tonumber(live.Honey)
+    if live.Honey~=nil and (not serverH or not (serverH>=0 and serverH<math.huge)) then return false end
+    -- A fresh stats read can cross a hive or gear gate. Recompute before committing.
+    if st.lastHiveRef and beforeHoney then
+        local ref=st.lastHiveRef
+        local valid,info=pcall(P.analyzeHive,live)
+        if not valid or not info or info.hive~=ref or info.guardCountIncomplete
+            or info.filledBees~=st.lastFilledBees or P.beltPending(live,info.filledBees) then return false end
+        local safe,step,lock,stall,keep,label,price,floor=pcall(P.evaluateLadder,live,live.Eggs,info,
+            math.min(beforeHoney,serverH or beforeHoney))
+        if not safe or lock or type(keep)~="number" then return false end
+        protectedHoney=math.max(protectedHoney,P.blendBudget(step,keep,price,floor))
+    end
+    if not beforeHoney or not (beforeHoney-protectedHoney>=qty*1000000)
+        or (serverH and not (serverH-protectedHoney>=qty*1000000))
+        or not P.actionReady() or seq~=st.actionSeq or not itemEvent.Parent or not statsEvent.Parent
+        or st.rjReceipt or P.isBackedOff("BuyRJ") then return false end
+    local name=st.payloadCursor.BuyRJ==2 and "Royal Jelly" or "RoyalJelly"
+    st.rjReceipt={before=beforeRJ,honey=beforeHoney,server=serverH,name=name,qty=qty,recipe=key}
+    st.blendRJKey=key
+    P.markAction()
+    st.backoffUntil.BuyRJ=os.clock()+30
+    local sent,reply=pcall(P.callRemote,itemEvent,"Purchase",{Category="Eggs",Type=name,Amount=qty})
+    st.rjReceipt.rejected=sent and reply==false
+    local balance=P.readLocal("Honey")
+    if balance and balance<beforeHoney then st.rjReceipt.debit=true end
+    task.wait(P.CFG.VERIFY_WAIT)
+    local verified,fresh=pcall(P.callRemote,statsEvent)
+    if P.ready() and P.checkBlendRJ(verified and fresh or nil) then return true end
+    P.recordFail("BuyRJ",30)
+    st.blenderDoneAt=os.clock()+30
+    P.blendStatus(st.rjReceipt and st.rjReceipt.partial and "RJ | Partial credit"
+        or (st.rjReceipt and not st.rjReceipt.unchanged and not st.rjReceipt.rejected and "RJ | Verify inventory")
+        or (key.." needs RoyalJelly +"..qty))
+    return false
+end
+
 -- Surplus-Only Royal Jelly Buyer (1M Honey each; strictly uses true surplus above Gear + Hive Slot!)
 function P.buySurplusRJRemote(itemEvent, statsEvent, qty, beforeRJ, protectedHoney)
+    if P.ST.rjReceipt or P.ST.blendRJKey then return false end
     qty = math.floor(tonumber(qty) or 0)
     if not P.ready() or not itemEvent or not statsEvent or not P.actionReady() or P.isBackedOff("BuyRJ")
         or type(protectedHoney) ~= "number" or protectedHoney < 0 or qty < 10 or qty > 50
@@ -2667,7 +2787,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
         for _, st in ipairs(P.STARTER_GEAR) do
             if not P.isBlacklisted(st.name) and filledBees >= (st.minBees or 0)
                 and not P.hasOwned(stats, st.name, st.slot) then
-                if P.isBackedOff(st.name) then return nil,nil,diamondEggStall,reservedHoney,st.name.." retry" end
+                if P.isBackedOff(st.name) then return nil,nil,diamondEggStall,reservedHoney,st.name.." retry",st.cost end
                 if honey >= st.cost+reservedHoney then return st, nil, diamondEggStall, reservedHoney, st.name, nil, reservedHoney
                 else firstUnowned = st; break end
             end
@@ -3200,6 +3320,7 @@ function P.blendCheck(stats)
         return not tr.hold or now>=tr.hold
     end
     tr.hold,tr.nextOrder=nil,nil
+    if st.blendRJKey==key and not st.rjReceipt then st.blendRJKey=nil end
     if tr.key~=id then tr.key,tr.seenAt=id,now end
     local rem=P.blendRemain(stats,b,count,stamp,tr.seenAt)
     if not rem then P.blendWait(15,"Clock unavailable"); return false end
@@ -3231,7 +3352,7 @@ function P.blendVerify(blenderEvent,statsEvent,action,payload)
 end
 
 -- Runs after the safe Hive window. Only verified follow-up orders bypass the ordinary placement priority.
-function P.blendService(blenderEvent,statsEvent,stats)
+function P.blendService(blenderEvent,statsEvent,stats,itemEvent,honey,reservedHoney,honeyLocked)
     if not P.ready() or not P.CFG.AUTO_BLENDER then return false end
     if not (blenderEvent and blenderEvent.Parent and statsEvent and statsEvent.Parent) then
         P.blendStatus("Remote unavailable"); return false
@@ -3239,6 +3360,7 @@ function P.blendService(blenderEvent,statsEvent,stats)
     local st,tr=P.ST,P.ST.blenderTrack
     local idle,id,count,key=P.blendCheck(stats)
     if not id and not (idle and tr.nextOrder) then return false end
+    if idle and st.blendRJKey and st.blenderDoneAt>os.clock() then return false end
     if not P.actionReady() then
         P.blendWait(st.lastActionAt+P.CFG.ACTION_COOLDOWN+0.05-os.clock(),"Cooldown")
         return false
@@ -3246,7 +3368,7 @@ function P.blendService(blenderEvent,statsEvent,stats)
     if idle then
         tr.nextOrder=nil
         st.blenderDoneAt=os.clock()
-        return P.runBlender(blenderEvent,statsEvent,stats)
+        return P.runBlender(blenderEvent,statsEvent,stats,itemEvent,honey,reservedHoney,honeyLocked)
     end
     if not P.RECIPES[key] then P.blendStatus("Unknown recipe "..key); return false end
     local tx=tr.pending or {id=id,key=key,qty=count,tries=0}
@@ -3311,14 +3433,10 @@ function P.mountainQueue(stats,queue,blue,red,dLock)
     end
 end
 
-function P.runBlender(blenderEvent, statsEvent, stats)
-    if not P.ready() or not (P.CFG.AUTO_BLENDER and blenderEvent and blenderEvent.Parent
-        and statsEvent and statsEvent.Parent and type(stats) == "table" and type(stats.Eggs) == "table") then return false end
-    local now,tr = os.clock(),P.ST.blenderTrack
-    if tr.pending or tr.key~="" or (tr.hold and now<tr.hold) or P.blendRead(stats)~=0 then return false end
-    local dueWake = P.ST.blenderDoneAt > 0 and now >= P.ST.blenderDoneAt
-    if (not dueWake and (now - P.ST.lastBlenderAt) < P.CFG.BLENDER_INTERVAL) or not P.actionReady() then return false end
-    P.ST.lastBlenderAt,P.ST.blenderDoneAt = now,0
+-- Shared read-only planner for hive protection, the live preflight and order placement.
+function P.blendPlan(stats,canBuy)
+    local reserveRJ=0
+    local chosen,amount,missing
     local shortage
     local eggs = stats.Eggs or {}
     local bPhase = P.getBlenderPhase(stats, eggs)
@@ -3332,8 +3450,13 @@ function P.runBlender(blenderEvent, statsEvent, stats)
 
     local queue
     if (P.ST.lastFilledBees or 0)<25 then
-        -- Elite extracts are added below. Existing orders still use blendService.
+        -- Elite extracts are prepended below. Keep the Blue HQ goal after Elite ownership.
         queue={}
+        local port=P.BLUE[2]
+        if (P.ST.lastFilledBees or 0)>=port.minBees and P.hasOwned(stats,"Honey Dipper","Collector")
+            and not P.hasOwned(stats,port.name,port.slot) then
+            queue[1]={key="BlueExtract",target=port.mats.BlueExtract}
+        end
     elseif bPhase == 1 then
         queue = P.bubbleDone(stats)
             and { { key = "Oil", target = 150 }, { key = "Glitter", target = 100 }, { key = "BlueExtract", target = 250 } }
@@ -3422,23 +3545,46 @@ function P.runBlender(blenderEvent, statsEvent, stats)
         end
     end
 
+    -- Prefer a funded order only while it still qualifies under the current ladder.
+    local funded=P.ST.blendRJKey
+    if funded and not P.ST.rjReceipt and P.getItemCount(eggs,"RoyalJelly")>=P.RECIPES[funded].mats.RoyalJelly then
+        for i,item in ipairs(queue) do
+            if item.key==funded and item.target>P.getItemCount(eggs,funded) then
+                if i>1 then table.insert(queue,1,table.remove(queue,i)) end
+                break
+            end
+        end
+    end
     local function placeBatch(rKey, deficit, elite)
         if elite then deficit=math.min(deficit,elite.missing) end
-        if deficit <= 0 or P.isBackedOff("Blend:" .. rKey) then return false end
+        if deficit <= 0 then return false end
         local rec = P.RECIPES[rKey]
         if not rec then return false end
-        local canMake = math.huge
+        local canMake,others,availRJ=math.huge,true,0
         for ing, cost in pairs(rec.mats) do
             local avail = math.max(0, P.getItemCount(eggs, ing) - P.getBlenderReserve(stats, bPhase, ing, rKey, dLock, elite))
+            if ing=="RoyalJelly" then availRJ=avail elseif avail<cost then others=false end
             canMake = math.min(canMake, math.floor(avail / cost))
         end
         local cap = rec.heavy and P.CFG.BLENDER_HEAVY_BATCH or P.CFG.BLENDER_FAST_BATCH
         local qty = math.min(deficit, (canMake == math.huge) and 0 or canMake, cap)
+        local rj=rec.mats.RoyalJelly
+        if others and rj and reserveRJ==0 and not P.isBackedOff("Blend:"..rKey) then reserveRJ=rj end
+        if P.isBackedOff("Blend:"..rKey) then return false end
         if qty <= 0 then
+            if others and rj and availRJ<rj then
+                local need=math.ceil(rj-availRJ)
+                local msg=rKey.." needs RoyalJelly +"..need
+                if canBuy and need>=1 and need<=50 then
+                    chosen,amount,missing,shortage=rKey,0,need,msg
+                    return true
+                end
+                shortage=shortage or msg
+            end
             if not shortage then
                 for ing,cost in pairs(rec.mats) do
                     local left=P.getItemCount(eggs,ing)-P.getBlenderReserve(stats,bPhase,ing,rKey,dLock,elite)
-                    if left<cost then
+                    if ing~="RoyalJelly" and left<cost then
                         local held=P.getItemCount(eggs,ing)-left
                         shortage=rKey.." needs "..ing.." +"..math.ceil(cost-left)
                             ..(held>0 and (" (keep "..held..")") or "")
@@ -3449,33 +3595,92 @@ function P.runBlender(blenderEvent, statsEvent, stats)
             return false
         end
 
-        -- One placement per snapshot. Alternate spelling only after a fresh planning pass.
-        local track = P.ST.blenderTrack
-        track.names = track.names or {}
-        local recipe = track.names[rKey] or rec.disp
-        if not P.ready() or not P.actionReady() then return false end
-        track.pending={place=true,key=rKey,name=recipe,phase=bPhase,retry=os.clock()+15}
-        P.blendWait(15,"Ordering "..qty.."x "..rKey)
-        return P.blendVerify(blenderEvent,statsEvent,"PlaceOrder",{Recipe=recipe,Count=qty})
+        chosen,amount=rKey,qty
+        return true
     end
 
     for _, item in ipairs(queue) do
         local deficit = (item.target or 0) - P.getItemCount(eggs, item.key)
         if deficit > 0 and ((not item.needGlitter) or P.getItemCount(eggs, "Glitter") >= item.needGlitter) then
-            if placeBatch(item.key, deficit, item.elite) then return true end
+            if placeBatch(item.key, deficit, item.elite) then return chosen,amount,shortage,missing,reserveRJ,bPhase end
             if bPhase == 4 and P.RECIPES[item.key] then
                 for _, sub in ipairs({ "Oil", "Enzymes", "RedExtract", "Glue", "Glitter", "TropicalDrink", "StarJelly" }) do
                     local per = P.RECIPES[item.key].mats[sub]
                     if per and per > 0 then
                         local subNeed = (deficit * per) - P.getItemCount(eggs, sub)
-                        if subNeed > 0 and placeBatch(sub, subNeed) then return true end
+                        if subNeed > 0 and placeBatch(sub, subNeed) then return chosen,amount,shortage,missing,reserveRJ,bPhase end
                     end
                 end
             end
         end
     end
-    P.blendStatus(shortage or ((P.ST.lastFilledBees or 0)<25 and "Waiting for 25 bees") or ("P"..bPhase.." | No eligible order"))
-    return false
+    return nil,0,shortage,nil,reserveRJ,bPhase
+end
+
+function P.blendRollFloor(stats)
+    local st=P.ST
+    if not P.CFG.AUTO_BLENDER then return 0 end
+    if P.readBlendRJ(stats.Eggs)==nil then return math.huge end
+    local held=st.blendRJKey and P.RECIPES[st.blendRJKey]
+    local floor=held and held.mats.RoyalJelly or 0
+    if P.blendRead(stats)~=0 then return floor end
+    local key,amount,shortage,missing,need=P.blendPlan(stats,true)
+    return math.max(floor,need or 0)
+end
+
+function P.runBlender(blenderEvent, statsEvent, stats, itemEvent, honey, reservedHoney, honeyLocked)
+    if not P.ready() or not (P.CFG.AUTO_BLENDER and blenderEvent and blenderEvent.Parent
+        and statsEvent and statsEvent.Parent and type(stats) == "table" and type(stats.Eggs) == "table") then return false end
+    local now,tr = os.clock(),P.ST.blenderTrack
+    if tr.pending or tr.key~="" or (tr.hold and now<tr.hold) or P.blendRead(stats)~=0 then return false end
+    if tr.nextOrder and P.ST.blendRJKey and now<P.ST.blenderDoneAt then return false end
+    local dueWake = P.ST.blenderDoneAt > 0 and now >= P.ST.blenderDoneAt
+    if (not dueWake and (now - P.ST.lastBlenderAt) < P.CFG.BLENDER_INTERVAL) or not P.actionReady() then return false end
+    P.ST.lastBlenderAt,P.ST.blenderDoneAt = now,0
+    local st=P.ST
+    if P.readBlendRJ(stats.Eggs)==nil then
+        P.blendWait(15,"Waiting for valid RJ stats")
+        return false
+    end
+    if st.rjReceipt and P.checkBlendRJ(stats) then return true end
+    local canBuy=P.CFG.AUTO_BUY_BLENDER_RJ and honeyLocked==false and itemEvent and itemEvent.Parent
+        and type(honey)=="number" and type(reservedHoney)=="number" and reservedHoney>=0
+    local rKey,qty,shortage,need,_,bPhase=P.blendPlan(stats,canBuy)
+    if st.rjReceipt and st.rjReceipt.partial then
+        P.blendStatus("RJ | Partial credit")
+        if rKey and P.RECIPES[rKey].mats.RoyalJelly then return false end
+    end
+    if not st.rjReceipt then st.blendRJKey=nil end
+    if need then
+        local ownedRJ=P.getItemCount(stats.Eggs,"RoyalJelly")
+        P.blendStatus(shortage)
+        if not st.rjReceipt and not P.isBackedOff("BuyRJ") and honey-reservedHoney>=need*1000000 then
+            local seq=st.actionSeq
+            if P.buyExactRJRemote(itemEvent,statsEvent,need,ownedRJ,reservedHoney,rKey) then return true end
+            if seq~=st.actionSeq then return true end
+            -- Live preflight invalidated this snapshot. Replan before any other spend.
+            st.blenderDoneAt=os.clock()+P.CFG.ACTION_COOLDOWN
+            return true
+        end
+        -- Unaffordable jelly must not block another ready, no-purchase craft.
+        rKey,qty=P.blendPlan(stats,false)
+    end
+    if not rKey then
+        if st.rjReceipt and (st.rjReceipt.debit or (not st.rjReceipt.rejected and not st.rjReceipt.unchanged)) then
+            shortage="RJ | Verify inventory"
+        end
+        P.blendStatus(shortage or ((st.lastFilledBees or 0)<25 and "Waiting for 25 bees") or ("P"..bPhase.." | No eligible order"))
+        return false
+    end
+    if not st.rjReceipt and P.RECIPES[rKey].mats.RoyalJelly then st.blendRJKey=rKey end
+    -- One placement per snapshot. Alternate spelling only after a fresh planning pass.
+    local track = P.ST.blenderTrack
+    track.names = track.names or {}
+    local recipe = track.names[rKey] or P.RECIPES[rKey].disp
+    if not P.ready() or not P.actionReady() then return false end
+    track.pending={place=true,key=rKey,name=recipe,phase=bPhase,retry=os.clock()+15}
+    P.blendWait(15,"Ordering "..qty.."x "..rKey)
+    return P.blendVerify(blenderEvent,statsEvent,"PlaceOrder",{Recipe=recipe,Count=qty})
 end
 
 --====================================================================
@@ -3861,7 +4066,12 @@ task.spawn(function()
                     guard,guardKeep=P.proShopPlan(stats,hiveInfo,honey,slotCap,reservedHoney,honeyLocked,buyStep,
                         not pendingEventEgg and totalHatchEggs==0)
                 end
+                if P.ST.rjReceipt then P.checkBlendRJ(stats) end
                 hiveInfo.guardNeed=P.guardProgress(stats,hiveInfo,ownedRJ,guard)
+                if ownedRJ>0 and #hiveInfo.ungiftedBasicCells>0 and P.CFG.AUTO_RJ_BASIC_BEES then
+                    hiveInfo.blendNeed=P.blendRollFloor(stats)
+                    hiveInfo.guardNeed=math.max(hiveInfo.guardNeed,hiveInfo.blendNeed)
+                end
                 local wantRJ = (not pendingEventEgg or canPlaceEventEgg) and P.canRollBasic(filledBees, ownedRJ, hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > 0
                 local wantFeed     = P.CFG.AUTO_TREATS and (not honeyLocked) and (ownedTreats >= P.CFG.TREAT_BATCH_MIN)
                     and (vicNeeds12 or P.baselineGoal(hiveInfo) ~= nil or (hiveInfo.hasVicious and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown
@@ -4053,7 +4263,9 @@ task.spawn(function()
                 if nearHive and safeHiveWin and P.ST.pendingHiveWork then P.ST.pendingHiveWork=false end
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- Mature orders cannot be starved by purchases. Use the current snapshot only.
-                if P.blendService(blenderEvent,statsEvent,stats) then return end
+                -- A claim follow-up can run ahead of gear, so protect its entire pending price.
+                local blendKeep=P.blendBudget(buyStep,reservedHoney,starterPrice,spendFloor)
+                if P.blendService(blenderEvent,statsEvent,stats,itemEvent,honey,blendKeep,honeyLocked) then return end
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 0.5: Auto-Equip Best Owned Gear (if laggy buy or respawn left old gear equipped)
                 if P.runAutoEquipBestGear(itemEvent, statsEvent, stats) then
@@ -4197,7 +4409,7 @@ task.spawn(function()
 
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 6: Phase-Gated Auto-Blender
-                if P.runBlender(blenderEvent, statsEvent, stats) then return end
+                if P.runBlender(blenderEvent,statsEvent,stats,itemEvent,honey,blendKeep,honeyLocked) then return end
 
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 6B: Wealth Clock, only after higher priorities yield.
