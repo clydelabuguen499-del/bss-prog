@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.2 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.4 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -265,6 +265,8 @@ function M.U.set3D(enabled)
         M.DAILY.frames,M.DAILY.was3D,M.DAILY.fps=0,false,nil
     end
     M.ST.render3D = enabled
+    if M.DAILY and M.DAILY.syncFrames then pcall(M.DAILY.syncFrames) end
+    if not enabled and M.VFX then pcall(M.VFX.sleep) end
     if M.UI then pcall(M.UI.update3DBtn) end
     return true
 end
@@ -588,7 +590,7 @@ end
 function M.VFX.drainQueue(budget)
     local st=M.ST
     if st.vfxSize==0 or BUS.isReconnecting then return end
-    local deadline=os.clock()+(st.vfxSize<=10 and 0.0015 or 0.003)
+    local deadline=os.clock()+(budget<=12 and 0.001 or (st.vfxSize<=10 and 0.0015 or 0.003))
     for _=1,math.min(40,budget,st.vfxSize) do
         local obj=st.vfxHead
         if not obj or os.clock()>=deadline then break end
@@ -598,21 +600,29 @@ function M.VFX.drainQueue(budget)
     end
 end
 
-function M.VFX.walk(root, visit)
-    local stack, deadline = {root}, os.clock() + 0.004
+function M.VFX.walk(root, visit, owner)
+    local stack, deadline = {root}, os.clock() + 0.002
     while #stack > 0 do
         if BUS.isReconnecting then return end
+        if owner and M.ST.hooks[owner.key]~=owner then return end
         local obj = table.remove(stack)
         if obj == root or (obj.Parent and obj:IsDescendantOf(root) and not M.VFX.isProtected(obj)) then
             if obj ~= root then pcall(visit, obj) end
             if obj == root or obj.Parent then
                 local children = obj:GetChildren()
-                for i = #children, 1, -1 do stack[#stack+1] = children[i] end
+                for i = #children, 1, -1 do
+                    stack[#stack+1] = children[i]
+                    if i%128==0 and os.clock()>=deadline then
+                        task.wait()
+                        if BUS.isReconnecting or (owner and M.ST.hooks[owner.key]~=owner) then return end
+                        deadline=os.clock()+0.002
+                    end
+                end
             end
         end
         if os.clock() >= deadline then
             task.wait()
-            deadline = os.clock() + 0.004
+            deadline = os.clock() + 0.002
         end
     end
 end
@@ -634,6 +644,11 @@ function M.VFX.unbind(key)
 end
 
 function M.VFX.bind(key,root)
+    -- A yielded initial scan or camera change must not re-arm these in 2D.
+    if M.ST.render3D==false then
+        if M.ST.hooks[key] then M.VFX.unbind(key) end
+        return
+    end
     local hooks=M.ST.hooks
     local old=hooks[key]
     if old and old.root==root and old.conn.Connected then return end
@@ -653,7 +668,7 @@ function M.VFX.bind(key,root)
         if hooks[key]==hook and not M.ST.queued[obj] then
             M.VFX.stripObject(obj,key~="camera")
         end
-    end)
+    end,hook)
 end
 
 M.VFX.playerHooks={}
@@ -668,34 +683,58 @@ function M.VFX.unhookPlayer(plr)
 end
 
 function M.VFX.hookOtherPlayer(plr)
-    if not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
+    if M.ST.render3D==false or BUS.isReconnecting or not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
     local pair={}
     M.VFX.playerHooks[plr]=pair
     pair.added=M.U.connect(plr.CharacterAdded,function(char)
-        if M.VFX.playerHooks[plr]==pair then M.VFX.bind(plr,char) end
+        if M.VFX.playerHooks[plr]==pair and plr.Character==char then M.VFX.bind(plr,char) end
     end)
     pair.removing=M.U.connect(plr.CharacterRemoving, function(char)
+        if M.VFX.playerHooks[plr]~=pair then return end
         local h = M.ST.hooks[plr]
         if h and h.root == char then M.VFX.bind(plr, nil) end
     end)
     M.VFX.bind(plr, plr.Character)
 end
 
+-- Release all visual references in one pass. Never touch gameplay connections.
+function M.VFX.sleep()
+    local st=M.ST
+    for _=1,math.min(st.vfxSize,600) do
+        if not st.vfxHead then break end
+        M.VFX.remove(st.vfxHead)
+    end
+    for plr in pairs(M.VFX.playerHooks) do M.VFX.unhookPlayer(plr) end
+    for key in pairs(st.hooks) do M.VFX.unbind(key) end
+end
+
 function M.VFX.ensureFolderHooks()
-    local hooks = M.ST.hooks
-    for k, h in pairs(hooks) do
-        if type(k) ~= "string" then
-            local okAlive, alive = pcall(function()
-                return h and h.root and h.root.Parent ~= nil and h.conn and h.conn.Connected == true
-            end)
-            if not (okAlive and alive) then
-                M.VFX.unbind(k)
-            end
+    if M.ST.render3D==false or BUS.isReconnecting then return end
+    local hooks=M.ST.hooks
+    for plr,pair in pairs(M.VFX.playerHooks) do
+        if not plr.Parent or not pair.added or not pair.added.Connected
+            or not pair.removing or not pair.removing.Connected then
+            M.VFX.unhookPlayer(plr)
         end
+    end
+    for key,h in pairs(hooks) do
+        if type(key)~="string" and (not M.VFX.playerHooks[key] or key.Character~=h.root
+            or not h.root.Parent or not h.conn.Connected) then M.VFX.unbind(key) end
     end
     M.VFX.bind("camera", workspace.CurrentCamera)
     for _, name in ipairs({"Particles", "Bees"}) do
         M.VFX.bind(name, workspace:FindFirstChild(name))
+    end
+    local players=M.S and M.S.Players
+    if not players then return end
+    for _,plr in ipairs(players:GetPlayers()) do
+        if M.ST.render3D==false or BUS.isReconnecting then return end
+        if plr and plr~=LP and plr.Parent then
+            if not M.VFX.playerHooks[plr] then pcall(M.VFX.hookOtherPlayer,plr)
+            elseif not hooks[plr] and plr.Character and plr.Character.Parent then
+                pcall(M.VFX.bind,plr,plr.Character)
+            end
+        end
     end
 end
 
@@ -886,7 +925,15 @@ function M.DAILY.start()
     d.row.first=math.min(wall,d.row.first)
     d.prevEarn = M.ST.earnedTotal
     d.lastWall = wall
-    if M.S.RunService and not BUS.isReconnecting then
+    d.syncFrames()
+end
+
+function M.DAILY.syncFrames()
+    local d=M.DAILY
+    if not M.ST.render3D or BUS.isReconnecting or d.closed or not d.started then
+        M.U.disconnect(d.conn)
+        d.conn=nil
+    elseif M.S.RunService and (not d.conn or not d.conn.Connected) then
         d.conn = M.U.connect(M.S.RunService.RenderStepped,function() d.frames=d.frames+1 end)
     end
 end
@@ -993,6 +1040,10 @@ function M.DAILY.save(now,closing)
     r.peakRam=math.max(r.peakRam,st.lastRamMb or 0)
     local text=d.capture(r,tostring(BUS.progSummary or ""),os.time())
     if not closing and not d.force and now<(d.nextSave or 0) then return end
+    -- Bound routine save deferral. First save, retries, milestones and close bypass it.
+    if not closing and not d.force and d.savedOnce and not d.failed
+        and now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+        and now<(d.nextSave or 0)+90 then return end
     if text~="" then
         local eta=text:match(" | ETA [^|]+$")
         if eta and #text>480 and #eta<160 then text=d.prefix(text,480-#eta)..eta end
@@ -1003,6 +1054,7 @@ function M.DAILY.save(now,closing)
         d.prevEarn=st.earnedTotal
     end
     local live={rate=BUS.honeyPerHr,ram=st.lastRamMb or 0,cap=st.currentFps,
+        stagePeakSec=st.costs,gaps=st.longGaps,lastLateSec=st.gapLate,
         fps=st.render3D and d.fps or nil,render=st.render3D,closing=closing==true}
     d.writing=true
     d.force=false
@@ -1066,7 +1118,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.2 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.4 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1166,6 +1218,7 @@ function M.UI.build()
             M.ST.manual3DOverride = next3D
             M.ST.auto2DActive = false
             M.UI.update3DBtn()
+            if next3D then pcall(M.VFX.ensureFolderHooks) end
         end
     end)
     M.UI.sg = sg
@@ -1178,7 +1231,19 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX"}
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF"}
+-- At most 600 intervals over 3s fit in 30 minutes. Scan only on demand.
+function M.UI.gaps(st,now)
+    local a,b=0,0
+    for _,t in ipairs(st.gapTimes or {}) do
+        local age=now-t
+        if age>=0 and age<1800 then
+            b=b+1
+            if age<300 then a=a+1 end
+        end
+    end
+    return string.format("5m%d 30m%d W%.1f L%.1f",a,b,st.gapWork or 0,st.gapLate or 0)
+end
 function M.UI.update3DBtn()
     local ui,st=M.UI,M.ST
     local mode=st.render3D and "[3D]" or (st.auto2DActive and "[2A]" or "[2D]")
@@ -1194,7 +1259,14 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==6 then
+    if page==8 then
+        local now=os.clock()
+        local mode=now<(st.growthUntil or 0) and "RAM+" or (now<(st.lightUntil or 0) and "ECO" or "RUN")
+        text=string.format("%s %s %dms L%.1f",mode,st.peakLabel or "--",
+            math.floor((st.peakCost or 0)*1000+0.5),st.gapLate or 0)
+    elseif page==7 then
+        text=M.UI.gaps(st,os.clock())
+    elseif page==6 then
         text=string.format("Q%d/600 D%s/m B%s",st.vfxSize,
             M.U.fmtNum(M.VFX.recentDrops()),M.U.fmtNum(st.vfxBootDrops))
     elseif page==5 then
@@ -1921,6 +1993,15 @@ function M.GUARD.step()
     if gap>cfg.FAST_TICK*2 then
         st.longGaps=(st.longGaps or 0)+1
         st.longestGap=math.max(st.longestGap or 0,gap)
+        st.gapTimes=st.gapTimes or {}
+        st.gapIndex=(st.gapIndex or 0)%600+1
+        st.gapTimes[st.gapIndex]=now
+        -- Elapsed seconds, including yields. L is excess beyond the planned wake.
+        st.gapWork=st.tickWork or 0
+        st.gapLate=math.max(0,gap-st.gapWork-(st.tickWait or cfg.FAST_TICK))
+        local consecutive=st.lastGapAt and now>=st.lastGapAt and now-st.lastGapAt<=60
+        st.lastGapAt=now
+        st.lightUntil=now+(consecutive and 60 or 15)
     end
     if (st.lastGuardAt and (now<st.lastGuardAt or now-st.lastGuardAt>4*cfg.FAST_TICK))
         or (st.guardWall and (wall<st.guardWall or wall-st.guardWall>4*cfg.FAST_TICK+1)) then
@@ -2285,7 +2366,17 @@ function M.TELEM.checkRamAndFlush(now)
             end
         end
         st.ramIndex=st.ramIndex%12+1
-        st.ramSamples[st.ramIndex]={at=now,mb=mb}
+        local slot=st.ramSamples[st.ramIndex] or {}
+        slot.at,slot.mb=now,mb
+        st.ramSamples[st.ramIndex]=slot
+        -- Two independent five-minute windows. A single loading spike is insufficient.
+        if not st.growthAt or now<st.growthAt or now-st.growthAt>360 then
+            st.growthAt,st.growthMb,st.growthRuns=now,mb,0
+        elseif now-st.growthAt>=300 then
+            st.growthRuns=mb-st.growthMb>=64 and math.min(2,st.growthRuns+1) or 0
+            st.growthAt,st.growthMb=now,mb
+        end
+        if st.growthRuns>=2 then st.growthUntil=now+65 else st.growthUntil=nil end
     else
         st.ramDelta=nil
     end
@@ -2373,6 +2464,11 @@ function M.TELEM.checkRamAndFlush(now)
     for ak, at in pairs(st.alertCooldowns) do
         if (now - at) > (M.CFG.WEBHOOK_COOLDOWN_SEC * 2) then st.alertCooldowns[ak] = nil end
     end
+end
+
+function M.TELEM.maintenance(now)
+    if BUS.isReconnecting or not BUS.atlasReady then return end
+    local st=M.ST
     -- Per-session benchmark log (initial baseline row + every 6h, per-UID CSV + staggered Discord digest)
     if M.CFG.BENCH_LOG_SEC > 0 and BUS.atlasReady then
         local wasInit = st.benchInitDone
@@ -2391,9 +2487,9 @@ function M.TELEM.checkRamAndFlush(now)
         end
     end
     -- Best-effort render cycle. Texture eviction is engine-controlled.
-    if (now - st.lastFlushClock) >= st.flushInterval then
+    if not BUS.isReconnecting and (now - st.lastFlushClock) >= st.flushInterval then
         st.lastFlushClock = now
-        local pf = workspace:FindFirstChild("Particles")
+        local pf = st.render3D and workspace:FindFirstChild("Particles")
         if pf then
             -- Like initial discovery, maintenance must not flood the live FIFO.
             M.VFX.walk(pf,function(obj)
@@ -2492,6 +2588,45 @@ function M.BOOT.workerReady()
     return not BUS.isReconnecting and BUS.atlasReady
 end
 
+-- Five-minute elapsed-time peaks, bounded by the fixed call-site labels below.
+-- Includes yields and suspension. This is not a CPU utilization measurement.
+function M.BOOT.measure(label,fn,...)
+    local t=os.clock()
+    local ok=pcall(fn,...)
+    local now=os.clock()
+    local st=M.ST
+    if not st.windowAt or now<st.windowAt or now-st.windowAt>=300 then
+        st.windowAt,st.peakCost,st.peakLabel,st.costs=now,0,nil,{}
+    end
+    local cost=math.max(0,now-t)
+    if cost>(st.costs[label] or 0) then st.costs[label]=cost end
+    if cost>st.peakCost then st.peakLabel,st.peakCost=label,cost end
+    return ok
+end
+
+function M.BOOT.visualTick(now)
+    local st=M.ST
+    local light=now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+    local n=st.vfxSize or 0
+    if n>0 and st.render3D~=false then
+        local budget=40
+        if light and n<200 then budget=n<80 and 12 or 24
+        elseif (st.lastDrain or 0)>0.003 and n<80 then budget=20 end
+        local t=os.clock()
+        M.BOOT.measure("VFX",M.VFX.drainQueue,budget)
+        st.lastDrain=os.clock()-t
+    end
+    local page=st.reportPage or 0
+    if page~=st.fastPage then st.fastPage,st.nextHud,st.lastQueue=page,0,nil end
+    if now<(st.nextHud or 0) then return end
+    if page==6 and n==st.lastQueue and st.lastDrops==st.vfxDropped and now<(st.expireHud or 0) then return end
+    if page==6 or (page==4 and st.render3D) or page==7 or page==8 then
+        st.nextHud=now+(light and 9 or (page>=7 and 6 or M.CFG.FAST_TICK))
+        st.lastQueue,st.lastDrops,st.expireHud=n,st.vfxDropped,now+6
+        M.BOOT.measure("HUD",M.UI.refreshPill)
+    end
+end
+
 function M.BOOT.cancelTimer()
     local pending = M.ST.bootTimer
     M.ST.bootTimer = nil
@@ -2570,12 +2705,6 @@ function M.BOOT.run()
     task.defer(function()
         if BUS.isReconnecting then return end
         pcall(M.VFX.ensureFolderHooks)
-        pcall(function()
-            for _,plr in ipairs(M.S.Players:GetPlayers()) do
-                if BUS.isReconnecting then break end
-                if plr.Parent then pcall(M.VFX.hookOtherPlayer,plr) end
-            end
-        end)
     end)
     if abortBoot() then return end
     -- 3. Deterministic per-UserId launch stagger (0s..19.3s across 8 instances)
@@ -2700,29 +2829,56 @@ function M.BOOT.run()
     task.spawn(function()
         while M.BOOT.workerReady() do
             local start = os.clock()
-            local ok = pcall(M.GUARD.step)
+            local ok = M.BOOT.measure("GUARD",M.GUARD.step)
             if not ok then
                 M.GUARD.clearMotion(M.ST)
                 M.ST.isNudging = false
                 M.U.syncCap()
             end
-            pcall(M.VFX.drainQueue,40)
-            if (M.ST.reportPage or 0)>=4 then pcall(M.UI.refreshPill) end
-            task.wait(math.max(0.05, M.CFG.FAST_TICK - (os.clock() - start)))
+            local st=M.ST
+            if not BUS.isReconnecting then pcall(M.BOOT.visualTick,os.clock()) end
+            st.tickWork=math.max(0,os.clock()-start)
+            st.tickWait=math.max(0.05,M.CFG.FAST_TICK-st.tickWork)
+            task.wait(st.tickWait)
         end
     end)
     task.spawn(function()
         pcall(M.DAILY.start)
         while M.BOOT.workerReady() do
             local now = os.clock()
-            pcall(M.TELEM.updateHoneyRing,now)
-            pcall(M.TELEM.countPineTreeCrowd)
-            pcall(M.TELEM.checkRamAndFlush,now)
+            local st,measure=M.ST,M.BOOT.measure
+            measure("HONEY",M.TELEM.updateHoneyRing,now)
             if not M.BOOT.workerReady() then return end
-            pcall(M.DAILY.save,now,false)
-            pcall(M.UI.refreshPill)
-            pcall(M.VFX.ensureFolderHooks)
-            task.wait(math.max(1, M.CFG.SLOW_TICK - (os.clock() - now)))
+            measure("RAM",M.TELEM.checkRamAndFlush,os.clock())
+            if not M.BOOT.workerReady() then return end
+            -- Split optional stages across wakes. Never replay missed cycles.
+            task.wait(0.15+0.18*SLOT)
+            if not M.BOOT.workerReady() then return end
+            local t=os.clock()
+            local light=t<math.max(st.lightUntil or 0,st.growthUntil or 0) or t-now>3
+            if not light or t>=(st.crowdDue or 0) then
+                measure("PINE",M.TELEM.countPineTreeCrowd)
+                st.crowdDue=t+60
+            end
+            measure("HUD",M.UI.refreshPill)
+            if not M.BOOT.workerReady() then return end
+            task.wait(0.12+0.08*(7-SLOT))
+            if not M.BOOT.workerReady() then return end
+            measure("SAVE",M.DAILY.save,os.clock(),false)
+            if not M.BOOT.workerReady() then return end
+            if not light or os.clock()>=(st.maintDue or 0) then
+                measure("MAINT",M.TELEM.maintenance,os.clock())
+                st.maintDue=os.clock()+60
+            end
+            if not M.BOOT.workerReady() then return end
+            if st.render3D then
+                measure("HOOK",M.VFX.ensureFolderHooks)
+                pcall(M.DAILY.syncFrames)
+            end
+            local remaining=M.CFG.SLOW_TICK-(os.clock()-now)
+            -- If an entire period elapsed, sample once after a short slot offset.
+            -- No replay of missed work and no burst of back-to-back RAM strikes.
+            task.wait(remaining>=1 and remaining or math.min(M.CFG.SLOW_TICK,5+0.25*SLOT))
         end
     end)
     if not BUS.isReconnecting then pcall(M.VFX.runStaticMapStrip) end
