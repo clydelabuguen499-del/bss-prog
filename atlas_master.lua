@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.4 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.10 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -8,6 +8,9 @@ M.CFG = {
     PLACE_ID             = 1537690962,
     ATLAS_URL            = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
     CACHE_FILE           = "atlas_cache_v6.lua",
+    EARLY_2D             = true,   -- Start before client sync. Manual 3D remains available.
+    TRIM_ACCESSORY_TEXTURES = true, -- Other players only, 2D only.
+    RAM_TRIM_MB          = 1000,   -- Soft target only, never a restart threshold.
     BOOT_FPS             = 60,
     STEADY_FPS           = 15,      -- Steady requested cap
     NUDGE_FPS            = 45,
@@ -42,7 +45,7 @@ M.CFG = {
     DEAD_REJOIN_SEC      = 30,      -- Clean rejoin if character never respawns after 30s
     -- Reconnect & Session-Lock Backoff
     NORMAL_REJOIN_SEC    = 18,
-    LOCK_BACKOFF         = { 120, 180, 240 },
+    LOCK_BACKOFF         = { 180, 300, 600 },
     TP_COOLDOWN_SEC      = 35,
     FLUSH_BASE_SEC       = 10800,   -- 3 hours (+ per-UID stagger)
     -- Silent-Atlas-Freeze Watchdog, Static Map Strip, Discord Webhook & 21-Day Bench Log
@@ -96,6 +99,7 @@ if type(env.ATLAS_OVERRIDES) == "table" then
     end
     M.CFG.CORNER_AT_SEC = bounded(M.CFG.CORNER_AT_SEC,12,10,40)
     M.CFG.TP_COOLDOWN_SEC = bounded(M.CFG.TP_COOLDOWN_SEC,35,5,600)
+    M.CFG.RAM_TRIM_MB = bounded(M.CFG.RAM_TRIM_MB,1000,800,4096)
     M.CFG.RAM_OOM_MB = bounded(M.CFG.RAM_OOM_MB,2350,512,4096)
     M.CFG.RAM_OOM_STRIKES = bounded(M.CFG.RAM_OOM_STRIKES,3,1,20)
     M.CFG.RING_SLOTS = bounded(M.CFG.RING_SLOTS,31,5,720)
@@ -114,6 +118,11 @@ if type(env.ATLAS_OVERRIDES) == "table" then
 end
 if game.PlaceId == M.CFG.PLACE_ID and type(setfpscap) == "function" then
     pcall(setfpscap, M.CFG.BOOT_FPS)
+end
+-- Apply the existing low-detail preferences before the loading wait as well.
+if game.PlaceId==M.CFG.PLACE_ID and M.CFG.EARLY_2D and M.CFG.DISABLE_3D_ON_SETTLE then
+    pcall(function() settings().Rendering.QualityLevel=Enum.QualityLevel.Level01 end)
+    pcall(function() settings().Rendering.MeshPartDetailLevel=Enum.MeshPartDetailLevel.Level01 end)
 end
 while not game:IsLoaded() and os.clock() < loadDeadline do
     local ok, kicked = pcall(function()
@@ -265,6 +274,10 @@ function M.U.set3D(enabled)
         M.DAILY.frames,M.DAILY.was3D,M.DAILY.fps=0,false,nil
     end
     M.ST.render3D = enabled
+    if enabled then
+        M.ST.trimPass=nil
+        if M.VFX and M.VFX.restoreTextures then pcall(M.VFX.restoreTextures,true) end
+    end
     if M.DAILY and M.DAILY.syncFrames then pcall(M.DAILY.syncFrames) end
     if not enabled and M.VFX then pcall(M.VFX.sleep) end
     if M.UI then pcall(M.UI.update3DBtn) end
@@ -346,7 +359,6 @@ end
 
 function M.U.fmtRam(mb)
     if not mb or mb <= 0 then return "?M" end
-    if mb >= 1024 then return string.format("%.1fG", mb / 1024) end
     return string.format("%dM", math.floor(mb))
 end
 
@@ -600,10 +612,11 @@ function M.VFX.drainQueue(budget)
     end
 end
 
-function M.VFX.walk(root, visit, owner)
+function M.VFX.walk(root, visit, owner, visualEpoch)
     local stack, deadline = {root}, os.clock() + 0.002
     while #stack > 0 do
         if BUS.isReconnecting then return end
+        if visualEpoch and (M.ST.render3D==false or visualEpoch~=M.ST.visualEpoch) then return end
         if owner and M.ST.hooks[owner.key]~=owner then return end
         local obj = table.remove(stack)
         if obj == root or (obj.Parent and obj:IsDescendantOf(root) and not M.VFX.isProtected(obj)) then
@@ -614,7 +627,8 @@ function M.VFX.walk(root, visit, owner)
                     stack[#stack+1] = children[i]
                     if i%128==0 and os.clock()>=deadline then
                         task.wait()
-                        if BUS.isReconnecting or (owner and M.ST.hooks[owner.key]~=owner) then return end
+                        if BUS.isReconnecting or (owner and M.ST.hooks[owner.key]~=owner)
+                            or (visualEpoch and visualEpoch~=M.ST.visualEpoch) then return end
                         deadline=os.clock()+0.002
                     end
                 end
@@ -625,6 +639,7 @@ function M.VFX.walk(root, visit, owner)
             deadline = os.clock() + 0.002
         end
     end
+    return true
 end
 
 function M.VFX.unbind(key)
@@ -683,7 +698,7 @@ function M.VFX.unhookPlayer(plr)
 end
 
 function M.VFX.hookOtherPlayer(plr)
-    if M.ST.render3D==false or BUS.isReconnecting or not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
+    if M.ST.waitForVisuals or M.ST.render3D==false or BUS.isReconnecting or not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
     local pair={}
     M.VFX.playerHooks[plr]=pair
     pair.added=M.U.connect(plr.CharacterAdded,function(char)
@@ -699,6 +714,7 @@ end
 
 -- Release all visual references in one pass. Never touch gameplay connections.
 function M.VFX.sleep()
+    M.ST.visualEpoch=(M.ST.visualEpoch or 0)+1
     local st=M.ST
     for _=1,math.min(st.vfxSize,600) do
         if not st.vfxHead then break end
@@ -706,6 +722,192 @@ function M.VFX.sleep()
     end
     for plr in pairs(M.VFX.playerHooks) do M.VFX.unhookPlayer(plr) end
     for key in pairs(st.hooks) do M.VFX.unbind(key) end
+    -- Release old FIFO table capacity too, including after busy 3D sessions.
+    st.vfxHead,st.vfxTail,st.vfxSize=nil,nil,0
+    st.vfxQueue,st.vfxPrev,st.queued={},{},{}
+end
+
+-- Query only one class per tick. Never query the entire workspace.
+-- The engine may allocate the full match list. Copy a rotating bounded
+-- sample into a weak queue, then release the list before the next tick.
+function M.VFX.pickEffects(pass,kind)
+    local st=M.ST
+    local found=pass.root:QueryDescendants(kind)
+    local count=#found
+    if count==0 then return end
+    local start=(st[kind] or 0)%count
+    local take=math.min(300,count)
+    for i=1,take do
+        pass.stack[i]=found[(start+i-1)%count+1]
+    end
+    st[kind]=(start+take)%count
+    pass.size=take
+end
+
+function M.VFX.finishTrim(st,pass,now)
+    st.trimPass=nil
+    if pass.changed==0 then
+        st.emptyPasses=math.min(3,(st.emptyPasses or 0)+1)
+        st.nextTrim=now+300*(1+st.emptyPasses)+SLOT*3
+    else
+        st.emptyPasses=0
+    end
+end
+
+-- One short, interruptible cleanup on a high reading. No 2D listeners.
+-- Only touch visual trails / particles below the dedicated Particles folder.
+-- Weak references let short-lived game objects expire between guard ticks.
+function M.VFX.trimTick(now)
+    local st=M.ST
+    if st.render3D~=false or not BUS.atlasReady or BUS.isReconnecting
+        or (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB then
+        st.trimPass=nil
+        return
+    end
+    if BUS.isConverting or BUS.hiveBurstActive or st.isNudging or st.deadAt or st.resetAt
+        or now<(st.lightUntil or 0) then
+        st.nextTrim=math.max(st.nextTrim or 0,now+6)
+        st.trimPass=nil
+        return
+    end
+    local pass=st.trimPass
+    if not pass then
+        if now<(st.nextTrim or 0) then return end
+        st.nextTrim=now+300+SLOT*3
+        local root=workspace:FindFirstChild("Particles")
+        if not root or not root:IsA("Folder") or M.VFX.isProtected(root) then return end
+        pass={root=root,stack=setmetatable({},{__mode="v"}),size=0,left=600,untilAt=now+45,
+            changed=0,query=not st.legacyTrim,phase=1}
+        if not pass.query then pass.size=1 pass.stack[1]=root end
+        st.trimPass=pass
+    end
+    local root=pass.root
+    if now>=pass.untilAt or root.Parent~=workspace or root.Name~="Particles" then
+        st.trimPass=nil
+        return
+    end
+    if pass.query and pass.size==0 then
+        local kind=pass.phase==1 and "ParticleEmitter" or "Trail"
+        local start=os.clock()
+        if not pcall(M.VFX.pickEffects,pass,kind) then
+            st.legacyTrim=true
+            pass.query=false
+            pass.size=1
+            pass.stack[1]=root
+        else
+            pass.phase=pass.phase+1
+            if pass.phase>2 and pass.size==0 then M.VFX.finishTrim(st,pass,now) end
+            if os.clock()-start>0.004 then
+                st.trimPass=nil
+                st.nextTrim=now+1200+SLOT*3
+            end
+            return
+        end
+    end
+    local stop=os.clock()+0.001
+    for i=1,40 do
+        if pass.size==0 or pass.left<=0 then break end
+        local obj=pass.stack[pass.size]
+        pass.stack[pass.size]=nil
+        pass.size,pass.left=pass.size-1,pass.left-1
+        if obj and (obj==root or obj:IsDescendantOf(root)) and not M.VFX.isProtected(obj) then
+            local kind=obj.ClassName
+            if kind=="ParticleEmitter" or kind=="Trail" then
+                if obj.Enabled then
+                    obj.Enabled=false
+                    pass.changed=pass.changed+1
+                    pcall(function() obj:Clear() end)
+                end
+            elseif not pass.query and (obj==root or kind=="Folder" or kind=="Model" or kind=="Attachment" or obj:IsA("BasePart")) then
+                local children=obj:GetChildren()
+                local take=math.min(#children,pass.left-pass.size,600-pass.size)
+                local offset=0
+                if #children>take and take>0 then
+                    offset=(st.trimOffset or 0)%#children
+                    st.trimOffset=(offset+take)%#children
+                end
+                for j=1,take do
+                    pass.size=pass.size+1
+                    pass.stack[pass.size]=children[(offset+j-1)%#children+1]
+                end
+            end
+        end
+        if os.clock()>=stop then break end
+    end
+    if pass.left<=0 or (pass.size==0 and (not pass.query or pass.phase>2)) then
+        M.VFX.finishTrim(st,pass,now)
+    end
+end
+
+-- Store short content IDs only. Keep at most 64 handles until 3D or
+-- the next ownership check. Never touch the local rig or BSS map objects.
+function M.VFX.restoreTextures(all)
+    local st=M.ST
+    local held=st.accessoryIds
+    if not held then return end
+    local keep=0
+    for mesh,id in pairs(held) do
+        local ok,retain=pcall(function()
+            if not mesh.Parent then return false end
+            local prop=mesh.ClassName=="MeshPart" and "TextureID" or "TextureId"
+            if mesh[prop]~="" then return false end -- respect a newer game edit
+            local accessory=mesh:FindFirstAncestorOfClass("Accessory")
+            local char=accessory and accessory.Parent
+            local owner=char and M.S.Players:GetPlayerFromCharacter(char)
+            if not all and owner and owner~=LP and char~=LP.Character
+                and char.Parent and not M.VFX.isProtected(mesh) then return true end
+            mesh[prop]=id
+            return false
+        end)
+        if ok and retain then keep=keep+1 else held[mesh]=nil end
+    end
+    st.accessoryCount=keep
+    if keep==0 then st.accessoryIds=nil end
+end
+
+function M.VFX.trimAccessories(now)
+    local st=M.ST
+    local enabled=M.CFG.TRIM_ACCESSORY_TEXTURES and st.render3D==false and BUS.atlasReady and not BUS.isReconnecting
+    M.VFX.restoreTextures(not enabled)
+    if not enabled or (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB or now<(st.nextAccessory or 0)
+        or BUS.hiveBurstActive or BUS.isConverting or st.isNudging or now<(st.lightUntil or 0) then return end
+    st.nextAccessory=now+25
+    local players=M.S.Players
+    local list=players:GetPlayers()
+    if #list<=1 or (st.accessoryCount or 0)>=64 then return end
+    local start=os.clock()
+    for _=1,#list do
+        st.accessoryCursor=(st.accessoryCursor or SLOT)%#list+1
+        local plr=list[st.accessoryCursor]
+        local char=plr and plr.Character
+        if plr~=LP and char and char~=LP.Character and char.Parent and not M.VFX.isProtected(char)
+            and players:GetPlayerFromCharacter(char)==plr then
+            local changed=0
+            for _,a in ipairs(char:GetChildren()) do
+                if a.ClassName=="Accessory" and a.Parent==char then
+                    pcall(function()
+                        local handle=a:FindFirstChild("Handle")
+                        if not handle then return end
+                        local part=handle.ClassName=="MeshPart"
+                        local mesh=part and handle or handle:FindFirstChildOfClass("SpecialMesh")
+                        if not mesh or M.VFX.isProtected(mesh) then return end
+                        local prop=part and "TextureID" or "TextureId"
+                        local id=mesh[prop]
+                        if type(id)~="string" or #id>128 or not id:match("^rbxassetid://%d+$") then return end
+                        mesh[prop]=""
+                        if mesh[prop]=="" then
+                            st.accessoryIds=st.accessoryIds or {}
+                            st.accessoryIds[mesh]=id
+                            st.accessoryCount=(st.accessoryCount or 0)+1
+                            changed=changed+1
+                        end
+                    end)
+                end
+                if changed>=12 or (st.accessoryCount or 0)>=64 or os.clock()-start>=0.001 then break end
+            end
+            break -- one other avatar per slow cycle
+        end
+    end
 end
 
 function M.VFX.ensureFolderHooks()
@@ -795,14 +997,19 @@ function M.VFX.initOnce()
     M.U.connect(M.S.Players.PlayerAdded, M.VFX.hookOtherPlayer)
     M.U.connect(M.S.Players.PlayerRemoving, M.VFX.unhookPlayer)
     M.U.connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
-        M.VFX.bind("camera", workspace.CurrentCamera)
+        if not M.ST.waitForVisuals then M.VFX.bind("camera", workspace.CurrentCamera) end
     end)
     -- Defer the initial roster to the boot-only scan after client sync.
 end
 
 function M.VFX.runStaticMapStrip()
-    if not M.CFG.STATIC_MAP_STRIP then return end
-    M.VFX.walk(workspace, function(obj)
+    local st=M.ST
+    if not M.CFG.STATIC_MAP_STRIP or st.render3D==false or BUS.isReconnecting
+        or st.mapDone or st.mapBusy then return end
+    st.visualEpoch=st.visualEpoch or 0
+    local epoch=st.visualEpoch
+    st.mapBusy=true
+    local ok,complete=pcall(M.VFX.walk,workspace, function(obj)
         if obj:IsA("BasePart") then
             obj.Material = Enum.Material.SmoothPlastic
             obj.Reflectance = 0
@@ -811,7 +1018,9 @@ function M.VFX.runStaticMapStrip()
         elseif obj:IsA("SurfaceAppearance") then
             obj:Destroy()
         end
-    end)
+    end,nil,epoch)
+    st.mapBusy=nil
+    if ok and complete and epoch==st.visualEpoch then st.mapDone=true end
 end
 
 --====================================================================
@@ -1118,7 +1327,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.4 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.10 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1218,7 +1427,10 @@ function M.UI.build()
             M.ST.manual3DOverride = next3D
             M.ST.auto2DActive = false
             M.UI.update3DBtn()
-            if next3D then pcall(M.VFX.ensureFolderHooks) end
+            if next3D then
+                pcall(M.VFX.ensureFolderHooks)
+                pcall(M.VFX.runStaticMapStrip)
+            end
         end
     end)
     M.UI.sg = sg
@@ -1231,7 +1443,7 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF"}
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM"}
 -- At most 600 intervals over 3s fit in 30 minutes. Scan only on demand.
 function M.UI.gaps(st,now)
     local a,b=0,0
@@ -1259,7 +1471,11 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==8 then
+    if page==9 then
+        pcall(M.TELEM.sampleMemory,os.clock())
+        text=string.format("%s T%s L%s I%s FX%s",M.U.fmtRam(st.lastRamMb),
+            st.textureMb or "-",st.luaMb or "-",st.objectMb or "-",st.fxMb or "-")
+    elseif page==8 then
         local now=os.clock()
         local mode=now<(st.growthUntil or 0) and "RAM+" or (now<(st.lightUntil or 0) and "ECO" or "RUN")
         text=string.format("%s %s %dms L%.1f",mode,st.peakLabel or "--",
@@ -1339,6 +1555,10 @@ function M.UI.showReconnectOverlay(reason, secondsLeft)
         t.TextWrapped = true
         t.Parent = box
     end
+    if secondsLeft==nil then
+        ov.Box.Msg.Text=string.format("[UID %d] %s",UID,reason)
+        return
+    end
     ov.Box.Msg.Text = string.format("[UID %d] %s | Rejoin in %ds", UID, reason, math.max(0, math.ceil(secondsLeft)))
     end)
 end
@@ -1360,20 +1580,39 @@ function M.RECON.isSessionLockText(lowerMsg)
         or lowerMsg:find("rejoin in", 1, true) ~= nil
 end
 
+-- Only count a retry at dispatch. A reload during a countdown keeps
+-- its original deadline. Legacy records stored a strike and timestamp.
+function M.RECON.loadLock()
+    local raw=M.U.readStr(M.ST.lockFile)
+    if type(raw)~="string" then return end
+    local n,t,d=raw:match("^v2|(%d+)|(%d+)|(%d+)$")
+    if not n then n,t=raw:match("^(%d+)|(%d+)$") end
+    n,t,d=tonumber(n),tonumber(t),tonumber(d) or 0
+    local now=os.time()
+    if not n or not t or t>now or now-t>=1800 or n>3 or d>t+3616 then return end
+    return n,d
+end
+
+function M.RECON.storeLock(n,due)
+    local raw=string.format("v2|%d|%d|%d",n,os.time(),due)
+    M.U.writeStr(M.ST.lockFile,raw)
+    M.RECON.localOnly=M.U.readStr(M.ST.lockFile)~=raw
+end
+
 function M.RECON.nextBackoff(mode)
-    if mode == "lock" then
-        local now = os.time()
-        local strikes = 1
-        local raw = M.U.readStr(M.ST.lockFile)
-        if raw then
-            local sStr, tStr = raw:match("^(%d+)|(%d+)$")
-            local prevS, prevT = tonumber(sStr), tonumber(tStr)
-            if prevS and prevT and (now - prevT) >= 0 and (now - prevT) < 1800 then
-                strikes = math.min(prevS + 1, #M.CFG.LOCK_BACKOFF)
-            end
+    if mode=="lock" then
+        local prior,due=M.RECON.loadLock()
+        local sent=math.max(M.RECON.lockCount or 0,prior or 0)
+        M.RECON.lockCount=sent
+        if sent>=3 then return nil,sent end
+        local nextTry=sent+1
+        local delay=M.CFG.LOCK_BACKOFF[math.min(nextTry,#M.CFG.LOCK_BACKOFF)]+UID%17
+        if prior==sent and due and due>0 then
+            delay=math.max(0,due-os.time())
+        else
+            M.RECON.storeLock(sent,os.time()+delay)
         end
-        M.U.writeStr(M.ST.lockFile, tostring(strikes) .. "|" .. tostring(now))
-        return M.CFG.LOCK_BACKOFF[strikes] + (UID % 17), strikes
+        return delay,nextTry
     elseif mode == "273" then
         return 45 + (UID % 10), 1
     else
@@ -1387,7 +1626,9 @@ function M.RECON.readPromptText()
     if ok and gui then
         local overlay = gui:FindFirstChild("promptOverlay")
         local ep = overlay and overlay:FindFirstChild("ErrorPrompt", true)
-        if ep then
+        if ep and (not gui:IsA("ScreenGui") or gui.Enabled)
+            and (not overlay:IsA("GuiObject") or overlay.Visible)
+            and (not ep:IsA("GuiObject") or ep.Visible) then
             for _, d in ipairs(ep:GetDescendants()) do
                 if d:IsA("TextLabel") and type(d.Text) == "string" and #d.Text > 0 then
                     text = text .. " " .. d.Text
@@ -1398,7 +1639,31 @@ function M.RECON.readPromptText()
     return text
 end
 
+-- During a pending reconnect, a delayed save warning takes precedence.
+-- Only the single reconnect worker advances the counter. Duplicate signals
+-- cannot postpone the deadline or launch another worker.
+function M.RECON.noteSave(msg)
+    if type(msg)~="string" then return false end
+    local text=msg:lower():gsub("%s+"," ")
+    if text:find("still saving",1,true) or text:find("saving on the previous server",1,true)
+        or text:find("session lock",1,true) or (text:find("previous server",1,true)
+        and text:find("rejoin",1,true)) then
+        M.RECON.savePending=true
+        return true
+    end
+    return false
+end
+
+function M.RECON.checkSave()
+    if M.RECON.savePending then return true end
+    local ok,msg=pcall(function() return M.S.GuiService:GetErrorMessage() end)
+    if ok and M.RECON.noteSave(msg) then return true end
+    local visible,prompt=pcall(M.RECON.readPromptText)
+    return visible and M.RECON.noteSave(prompt)
+end
+
 function M.RECON.trigger(reason, mode)
+    if mode=="lock" then M.RECON.savePending=true end
     if M.RECON.active then return end
     local optional=reason=="Zero Honey 30m" or reason=="Atlas Freeze 18m"
     local was3D=M.ST.render3D
@@ -1426,7 +1691,7 @@ function M.RECON.trigger(reason, mode)
         end
         if not optional then finishSession() end
         local function cancelIfLoaded(previousStamp)
-            if not optional or M.U.getCoreStat("Pollen")==0 then return false end
+            if M.RECON.savePending or not optional or M.U.getCoreStat("Pollen")==0 then return false end
             if previousStamp then M.U.writeStr(M.ST.rejoinFile,tostring(previousStamp)) end
             M.ST.lastActClock=os.clock()
             -- A cancelled voluntary recovery must earn a fresh stall interval.
@@ -1444,54 +1709,113 @@ function M.RECON.trigger(reason, mode)
             M.U.syncCap()
             return true
         end
-        local waitSec, strikes = M.RECON.nextBackoff(mode or "normal")
-        local label = (mode == "lock") and string.format("%s (x%d)", reason, strikes) or reason
-        local deadline = os.clock() + (mode == "dead" and 1.5 or waitSec)
-        while os.clock() < deadline do
-            if cancelIfLoaded() then return end
-            M.UI.showReconnectOverlay(label, deadline - os.clock())
-            task.wait(1)
+        local locked,paused=false,false
+        local function pauseRetries()
+            paused=true
+            M.RECON.paused=true
+            M.RECON.cancellable=false
+            M.UI.showReconnectOverlay("Save lock: 3 tries used. Auto-rejoin paused.",nil)
+            warn("Atlas: save lock retry limit. Check previous session before manual rejoin.")
         end
-        local retryAt, floods = 0, 0
+        local retryAt,floods=0,0
         local counted=false
-        while true do
+        local function waitForSave()
+            if not locked then
+                locked=true
+                if optional then
+                    optional=false
+                    M.RECON.cancellable=false
+                    finishSession()
+                end
+            end
+            local seconds,count=M.RECON.nextBackoff("lock")
+            if not seconds then pauseRetries() return end
+            retryAt=math.max(retryAt,os.clock()+seconds)
+            M.RECON.lockLabel="Save wait "..tostring(count).."/3"..(M.RECON.localOnly and " (local)" or "")
+        end
+        -- A fresh client may receive a generic boot error before the save
+        -- warning becomes visible. Never let that bypass a recorded hold.
+        if M.ST.bootStart and M.RECON.loadLock()~=nil then M.RECON.savePending=true end
+        if M.RECON.checkSave() then
+            waitForSave()
+        else
+            local delay=M.RECON.nextBackoff(mode or "normal")
+            retryAt=os.clock()+(mode=="dead" and 1.5 or delay)
+        end
+        local label=reason
+        while not paused do
+            if not locked and M.RECON.savePending then waitForSave() end
+            if paused then return end
             if cancelIfLoaded() then return end
-            local lastTp = tonumber(M.U.readStr(M.ST.rejoinFile) or "0") or 0
-            local elapsed = os.time() - lastTp
-            local waitFor = math.max(retryAt - os.clock(), elapsed >= 0 and M.CFG.TP_COOLDOWN_SEC - elapsed or 0)
-            if waitFor > 0 then
-                M.UI.showReconnectOverlay("TP Guard", waitFor)
-                task.wait(1)
+            local remaining=retryAt-os.clock()
+            if remaining>0 then
+                M.UI.showReconnectOverlay(locked and M.RECON.lockLabel or label,remaining)
+                task.wait(math.min(1,remaining))
             else
-                M.ST.tpFailed = false
-                M.ST.lastTpResult = nil
-                M.UI.showReconnectOverlay("Teleporting...", 0)
-                retryAt = os.clock() + M.CFG.TP_COOLDOWN_SEC
-                if cancelIfLoaded() then return end
-                -- Keep the cross-launch cooldown, but restore the previous timestamp
-                -- if pollen changes during a yielding filesystem operation.
-                M.U.writeStr(M.ST.rejoinFile, tostring(os.time()))
-                if cancelIfLoaded(lastTp) then return end
-                local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
-                if not ok then M.ST.tpFailed = true end
-                -- Keep telemetry intact if a voluntary retry is cancelled.
-                if optional and ok and M.DAILY.row then
-                    if not counted then
-                        M.DAILY.row.rejoins=(M.DAILY.row.rejoins or 0)+1
-                        counted=true
-                    end
-                    pcall(M.DAILY.save,os.clock(),true)
-                end
-                for cd = M.CFG.TP_COOLDOWN_SEC, 1, -1 do
-                    M.UI.showReconnectOverlay("Awaiting TP", cd)
-                    task.wait(1)
-                    if M.ST.tpFailed then break end
-                end
-                if M.ST.lastTpResult == Enum.TeleportResult.Flooded then
-                    floods = math.min(4, floods + 1)
-                    retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
+                -- Only read the cross-launch timestamp at a dispatch boundary.
+                local lastTp=tonumber(M.U.readStr(M.ST.rejoinFile) or "0") or 0
+                local elapsed=os.time()-lastTp
+                if not locked and M.RECON.checkSave() then
+                    waitForSave()
+                elseif elapsed>=0 and elapsed<M.CFG.TP_COOLDOWN_SEC then
+                    retryAt=os.clock()+M.CFG.TP_COOLDOWN_SEC-elapsed
+                    label="TP Guard"
                 else
-                    floods = 0
+                    M.ST.tpFailed = false
+                    M.ST.lastTpResult = nil
+                    M.UI.showReconnectOverlay("Teleporting...", 0)
+                    retryAt = os.clock() + M.CFG.TP_COOLDOWN_SEC
+                    if cancelIfLoaded() then return end
+                    -- Keep the cross-launch cooldown, but restore the previous timestamp
+                    -- if pollen changes during a yielding filesystem operation.
+                    M.U.writeStr(M.ST.rejoinFile, tostring(os.time()))
+                    if cancelIfLoaded(lastTp) then return end
+                    if not locked and M.RECON.checkSave() then
+                        waitForSave()
+                    else
+                        local allowSend=true
+                        if locked then
+                            local count=M.RECON.lockCount or 0
+                            local prior=M.RECON.loadLock()
+                            if count>=3 or (prior and prior>count) then
+                                allowSend=false
+                                if prior and prior<3 and count<3 then
+                                    waitForSave()
+                                else
+                                    pauseRetries()
+                                end
+                            else
+                                M.RECON.lockCount=count+1
+                                M.RECON.storeLock(count+1,0)
+                            end
+                        end
+                        if paused then return end
+                        if allowSend then
+                            local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
+                            if not ok then M.ST.tpFailed = true end
+                            -- Keep telemetry intact if a voluntary retry is cancelled.
+                            if optional and ok and M.DAILY.row then
+                                if not counted then
+                                    M.DAILY.row.rejoins=(M.DAILY.row.rejoins or 0)+1
+                                    counted=true
+                                end
+                                pcall(M.DAILY.save,os.clock(),true)
+                            end
+                            for cd = M.CFG.TP_COOLDOWN_SEC, 1, -1 do
+                                M.UI.showReconnectOverlay("Awaiting TP", cd)
+                                task.wait(1)
+                                if M.ST.tpFailed or (not locked and M.RECON.savePending) then break end
+                            end
+                            if M.ST.lastTpResult == Enum.TeleportResult.Flooded then
+                                floods = math.min(4, floods + 1)
+                                retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
+                            else
+                                floods = 0
+                            end
+                            label="TP Guard"
+                            if locked or M.RECON.checkSave() then waitForSave() end
+                        end
+                    end
                 end
             end
         end
@@ -1499,11 +1823,23 @@ function M.RECON.trigger(reason, mode)
 end
 
 function M.RECON.handleErrorSignal(rawMsg)
+    if M.RECON.noteSave(rawMsg) then
+        M.RECON.trigger("Session Lock","lock")
+        return
+    end
+    if M.RECON.active then
+        if not M.RECON.savePending then M.RECON.checkSave() end
+        return
+    end
     if M.RECON.active or M.RECON.pending then return end
     M.RECON.pending = true
     task.spawn(function()
         task.wait(0.8)
         M.RECON.pending = false
+        if M.RECON.checkSave() then
+            M.RECON.trigger("Session Lock","lock")
+            return
+        end
         if M.RECON.active then return end
         local codeVal, codeStr = 0, ""
         pcall(function()
@@ -1546,10 +1882,13 @@ function M.RECON.hook()
         end)
     end)
     -- Teleport failure feedback
-    M.U.connect(M.S.Teleport.TeleportInitFailed, function(player, result)
+    M.U.connect(M.S.Teleport.TeleportInitFailed, function(player, result, message)
         if player ~= LP then return end
         M.ST.lastTpResult = result
-        if M.RECON.active then M.ST.tpFailed = true end
+        if M.RECON.active then
+            M.RECON.noteSave(message)
+            M.ST.tpFailed = true
+        end
     end)
     -- Hook 1: GuiService (live + already-present loading screen error)
     pcall(function()
@@ -2349,11 +2688,32 @@ function M.TELEM.countPineTreeCrowd()
     M.ST.pineCrowd = count
 end
 
+-- Fixed scalar samples. Never hold a per-object memory report.
+function M.TELEM.sampleMemory(now)
+    local st,stats=M.ST,M.S.Stats
+    if now<(st.nextMemSample or 0) then return end
+    st.nextMemSample=now+60
+    st.textureMb,st.luaMb,st.objectMb,st.fxMb=nil,nil,nil,nil
+    if not stats or not stats.MemoryTrackingEnabled then return end
+    local function read(tag)
+        local ok,n=pcall(function() return stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag[tag]) end)
+        if ok and type(n)=="number" and n>=0 and n<math.huge then return math.floor(n+0.5) end
+    end
+    st.textureMb=read("GraphicsTexture")
+    st.luaMb=read("LuaHeap")
+    st.objectMb=read("Instances")
+    st.fxMb=read("GraphicsParticles")
+end
+
 function M.TELEM.checkRamAndFlush(now)
     if BUS.isReconnecting then return end
     local st = M.ST
     local mb = M.U.getRamMb()
     st.lastRamMb = mb or 0
+    if mb and mb<=M.CFG.RAM_TRIM_MB then st.trimPass=nil st.emptyPasses=0 end
+    if mb and mb<M.CFG.RAM_OOM_MB and (st.reportPage==9 or mb>M.CFG.RAM_TRIM_MB) then
+        pcall(M.TELEM.sampleMemory,now)
+    end
     if mb then
         st.ramPeak=math.max(st.ramPeak,mb)
         st.ramDelta=nil
@@ -2525,6 +2885,13 @@ function M.BOOT.guiContainers()
     return list
 end
 
+-- When the last validated script is byte-identical, do not carry its
+-- downloaded source across the UI wait. Never stage an unvalidated update.
+function M.BOOT.keepCandidate(src)
+    if src and src~=M.U.readStr(M.CFG.CACHE_FILE) then return src end
+    return nil
+end
+
 function M.BOOT.snapshotGuis()
     local snap = {}
     for _, parent in ipairs(M.BOOT.guiContainers()) do
@@ -2607,6 +2974,10 @@ end
 function M.BOOT.visualTick(now)
     local st=M.ST
     local light=now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+    if st.render3D==false and (st.trimPass or (now>=(st.nextTrim or 0)
+        and (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB)) then
+        if not M.BOOT.measure("TRIM",M.VFX.trimTick,now) then st.trimPass=nil st.nextTrim=now+300 end
+    end
     local n=st.vfxSize or 0
     if n>0 and st.render3D~=false then
         local budget=40
@@ -2660,6 +3031,10 @@ function M.BOOT.run()
     pcall(M.RECON.hook)
     M.ST.bootStart=bootStart
     M.UI.setStatusText("PREP VFX")
+    M.ST.waitForVisuals=M.CFG.DISABLE_3D_ON_SETTLE
+    if game.PlaceId==M.CFG.PLACE_ID and M.CFG.EARLY_2D and M.ST.waitForVisuals then
+        M.U.set3D(false)
+    end
     pcall(M.VFX.initOnce)
     if abortBoot() then return end
     M.U.connect(LP.CharacterRemoving, function(char)
@@ -2676,10 +3051,16 @@ function M.BOOT.run()
     end)
     -- 2. Wait for client readiness (CoreStats + Character RootPart)
     M.UI.setStatusText("SYNC CLIENT...")
+    local visualGate=os.clock()+8
     local gateEnd = os.clock() + M.CFG.BOOT_TIMEOUT
     while os.clock() < gateEnd do
         if abortBoot() then return end
+        if M.ST.render3D==false and os.clock()>=visualGate then
+            visualGate=math.huge
+            M.U.set3D(true)
+        end
         if game.PlaceId ~= 0 and game.PlaceId ~= M.CFG.PLACE_ID then
+            if M.ST.render3D==false then M.U.set3D(true) end
             env.__ATLAS_MASTER_ACTIVE = nil
             return
         end
@@ -2692,6 +3073,7 @@ function M.BOOT.run()
     if abortBoot() then return end
     if game.PlaceId ~= M.CFG.PLACE_ID then
         env.__ATLAS_MASTER_ACTIVE = nil
+        if M.ST.render3D==false then M.U.set3D(true) end
         warn("Atlas stopped because the place could not be verified")
         return
     end
@@ -2701,11 +3083,12 @@ function M.BOOT.run()
     end
     M.U.hideCoreGui()
     M.UI.setStatusText("BEE VFX")
-    -- One finite pass. Heavy servers must not delay the loader.
-    task.defer(function()
-        if BUS.isReconnecting then return end
-        pcall(M.VFX.ensureFolderHooks)
-    end)
+    -- Skip roster / particle traversal when the session is headed straight to 2D.
+    if not M.ST.waitForVisuals then
+        task.defer(function()
+            if not BUS.isReconnecting then pcall(M.VFX.ensureFolderHooks) end
+        end)
+    end
     if abortBoot() then return end
     -- 3. Deterministic per-UserId launch stagger (0s..19.3s across 8 instances)
     local bootDelay = SLOT * 2.5 + (math.floor(UID / 8) % 10) * 0.2
@@ -2758,8 +3141,10 @@ function M.BOOT.run()
     end
     if abortBoot() then return end
     if not chunk then M.RECON.trigger("Atlas Load Failed","normal") return end
-    beforeSnap=M.BOOT.snapshotGuis()
     cached=nil
+    candidate=M.BOOT.keepCandidate(candidate)
+    if abortBoot() then return end
+    beforeSnap=M.BOOT.snapshotGuis()
     M.UI.setStatusText(usingCache and "CACHE ATLAS" or "EXEC ATLAS")
     -- Never execute a second chunk in a partially initialized client.
     if abortBoot() then return end
@@ -2771,18 +3156,26 @@ function M.BOOT.run()
     task.spawn(function()
         if abortBoot() then return end
         local ok = pcall(chunk)
+        chunk=nil
         if not ok then
             failed = true
             warn("Atlas chunk raised a runtime error")
             if BUS.atlasReady and not BUS.isReconnecting then M.RECON.trigger("Atlas runtime","normal") end
         end
     end)
+    -- If the external UI does not finish in 12 seconds, restore rendering
+    -- for the remainder of boot. Never relaunch a partially loaded chunk.
+    local retryVisualAt=os.clock()+12
     local uiLimit=bootStart+limit-M.CFG.SETTLE_AFTER_LOAD-1
     local deadline=math.min(uiLimit,os.clock()+60)
     while not failed and not BUS.isReconnecting and os.clock() < deadline do
         pcall(M.VFX.drainQueue,40)
         local ok, state = pcall(M.BOOT.checkAtlasState, beforeSnap)
         if ok and state == "full" then opened = true break end
+        if M.ST.render3D==false and os.clock()>=retryVisualAt then
+            retryVisualAt=math.huge
+            M.U.set3D(true)
+        end
         if ok and state == "home_only" and not sawShell then
             sawShell, deadline = true, math.min(uiLimit,math.max(deadline,os.clock() + M.CFG.SIDEBAR_WAIT_SEC))
             M.UI.setStatusText("ATLAS TABS WAIT")
@@ -2825,6 +3218,8 @@ function M.BOOT.run()
     if M.CFG.DISABLE_3D_ON_SETTLE and not M.ST.manual3DOverride then
         M.U.set3D(false)
     end
+    M.ST.nextTrim=os.clock()+5+SLOT*2
+    M.ST.waitForVisuals=nil
     -- Only these two periodic workers belong to master.
     task.spawn(function()
         while M.BOOT.workerReady() do
@@ -2856,9 +3251,13 @@ function M.BOOT.run()
             if not M.BOOT.workerReady() then return end
             local t=os.clock()
             local light=t<math.max(st.lightUntil or 0,st.growthUntil or 0) or t-now>3
+                or (st.render3D==false and (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB)
             if not light or t>=(st.crowdDue or 0) then
                 measure("PINE",M.TELEM.countPineTreeCrowd)
                 st.crowdDue=t+60
+            end
+            if not st.render3D and (st.accessoryIds or (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB) then
+                measure("TEX",M.VFX.trimAccessories,t)
             end
             measure("HUD",M.UI.refreshPill)
             if not M.BOOT.workerReady() then return end
@@ -2881,6 +3280,9 @@ function M.BOOT.run()
             task.wait(remaining>=1 and remaining or math.min(M.CFG.SLOW_TICK,5+0.25*SLOT))
         end
     end)
+    if M.ST.render3D and M.CFG.DISABLE_3D_ON_SETTLE and not BUS.isReconnecting then
+        pcall(M.VFX.ensureFolderHooks)
+    end
     if not BUS.isReconnecting then pcall(M.VFX.runStaticMapStrip) end
 end
 
