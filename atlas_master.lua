@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.16 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.20 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -351,7 +351,7 @@ end
 function M.U.getRamMb()
     if not M.S.Stats then return nil end
     local ok, mb = pcall(function() return M.S.Stats:GetTotalMemoryUsageMb() end)
-    if ok and type(mb) == "number" and mb > 0 then return mb end
+    if ok and type(mb) == "number" and mb > 0 and mb < math.huge then return mb end
     return nil
 end
 
@@ -956,7 +956,7 @@ function M.VFX.faceTick(now)
         return
     end
     if not batch or batch.root~=root or now>=batch.deadline then
-        st.nextFaces=now+90+SLOT
+        st.nextFaces=now+(st.facesInterval or 90)+SLOT
         M.VFX.restoreFaces(root)
         local list=root:GetChildren()
         if #list==0 or #list>512 then st.nextFaces=now+20 return end
@@ -1094,12 +1094,20 @@ function C.restore(all,kind)
         end
     end
 end
+-- Reuse only empty stacks. Pending references are never pooled.
+function C.recycle(st,pass)
+    if pass and #pass.q==0 and #pass.roots==0 then
+        st.cosQ,st.cosRoots=pass.q,pass.roots
+    end
+    st.cosPass=nil
+end
 function C.begin(k,now)
     local st=M.ST
     st.cosHeld=st.cosHeld or {}
     st.cosCounts=st.cosCounts or {}
     C.restore(false,k)
-    local q={}
+    local q,roots=st.cosQ or {},st.cosRoots or {}
+    st.cosQ,st.cosRoots=nil,nil
     if k=="X" then
         for _,p in ipairs(M.S.Players:GetPlayers()) do
             local char=p.Character
@@ -1108,7 +1116,7 @@ function C.begin(k,now)
                     if a.ClassName=="Accessory" and #q<64 then
                         local h=a:FindFirstChild("Handle")
                         local mesh=h and h:FindFirstChildOfClass("SpecialMesh")
-                        if mesh then q[#q+1]={mesh,a} end
+                        if mesh then q[#q+1],roots[#roots+1]=mesh,a end
                     end
                 end
             end
@@ -1116,17 +1124,17 @@ function C.begin(k,now)
     else
         for _,name in ipairs(C.roots[k]) do
             local root=workspace:FindFirstChild(name)
-            if root then q[#q+1]={root,root} end
+            if root then q[#q+1],roots[#roots+1]=root,root end
             if k=="A" and M.S.SoundService then
                 local sound=M.S.SoundService:FindFirstChild(name)
-                if sound then q[#q+1]={sound,sound} end
+                if sound then q[#q+1],roots[#roots+1]=sound,sound end
             end
         end
     end
-    return {q=q,k=k,left=480,untilAt=now+65}
+    return {q=q,roots=roots,k=k,left=480,untilAt=now+65}
 end
-function C.visit(pass,item)
-    local x,root,k=item[1],item[2],pass.k
+function C.visit(pass,x,root)
+    local k=pass.k
     if not C.safe(x,root,k) then return end
     pcall(C.apply,x,root,k)
     if k=="X" or not (x==root or x:IsA("Model") or x:IsA("Folder") or x:IsA("BasePart")
@@ -1136,7 +1144,7 @@ function C.visit(pass,item)
     if take<=0 then return end
     local offset=((M.ST.cosRound or 0)*71)%#children
     for i=1,take do
-        pass.q[#pass.q+1]={children[(offset+i-1)%#children+1],root}
+        pass.q[#pass.q+1],pass.roots[#pass.roots+1]=children[(offset+i-1)%#children+1],root
     end
 end
 function C.tick(now)
@@ -1147,14 +1155,15 @@ function C.tick(now)
     end
     -- Recheck eligibility even during idle intervals and ownership changes.
     if st.cosHeld and next(st.cosHeld) and now>=(st.cosAudit or 0) then
-        st.cosAudit=now+1
+        st.cosAudit=now+(st.auditInterval or 1)
         st.cosAuditIndex=(st.cosAuditIndex or 0)%#C.keys+1
         C.restore(false,C.keys[st.cosAuditIndex])
     end
-    if st.cosPass and now>=st.cosPass.untilAt then st.cosPass=nil end
+    if st.cosPass and now>=st.cosPass.untilAt then st.cosPass=nil st.cosNext=now+3 end
+    if now<(st.growthUntil or 0) then return end
     if BUS.hiveBurstActive or BUS.isConverting or st.isNudging or st.deadAt or st.resetAt
         or now<(st.lightUntil or 0) or now<(st.cosNext or 0) then return end
-    if st.trimPass then return end
+    if st.trimPass or st.faceBatch or (not st.cosPass and st.nextTrim and now>=st.nextTrim and M.CFG.EARLY_PARTICLES) then return end
     local pass=st.cosPass
     if not pass then
         local i=(st.cosIndex or 0)%#C.keys+1
@@ -1166,15 +1175,15 @@ function C.tick(now)
     local stop=os.clock()+0.001
     for _=1,24 do
         if #pass.q==0 or pass.left<=0 or now>=pass.untilAt then
-            st.cosPass=nil
+            C.recycle(st,pass)
             if st.cosIndex==#C.keys then
                 st.cosRound=((st.cosRound or 0)+1)%8192
-                st.cosNext=now+120+SLOT*3
+                st.cosNext=now+(st.cosInterval or 120)+SLOT*3
             end
             break
         end
         pass.left=pass.left-1
-        pcall(C.visit,pass,table.remove(pass.q))
+        pcall(C.visit,pass,table.remove(pass.q),table.remove(pass.roots))
         if os.clock()>=stop then break end
     end
 end
@@ -1571,7 +1580,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.16 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.20 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1691,7 +1700,7 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM","COS","HEAP"}
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM","COS","HEAP","DELTA"}
 -- At most 600 intervals over 3s fit in 30 minutes. Scan only on demand.
 function M.UI.gaps(st,now)
     local a,b=0,0
@@ -1719,7 +1728,9 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==10 then
+    if page==12 then
+        text=string.format("P%s 5m RAM%s VM%s Obj%s",st.ramTier or "-",st.ramDelta or "-",st.vmDelta or "-",st.objDelta or "-")
+    elseif page==10 then
         local a=st.cosCounts or {}
         text=string.format("A%d H%d B%d M%d N%d G%d X%d F%d",a.A or 0,a.H or 0,a.B or 0,a.M or 0,a.N or 0,a.G or 0,a.X or 0,st.faceCount or 0)
     elseif page==11 then
@@ -2165,13 +2176,23 @@ function M.RECON.hook()
         end
     end)
     -- Hook 2: RobloxPromptGui.promptOverlay.ErrorPrompt (with visibility verification)
+    local gui,layer,guiConn,layerConn
+    local function clearLayer()
+        M.U.disconnect(layerConn)
+        layer,layerConn=nil,nil
+    end
     local function watchOverlay(rpg, overlay)
+        if rpg~=gui or overlay.Parent~=rpg then return end
+        if layer==overlay and layerConn and layerConn.Connected then return end
+        clearLayer()
+        layer=overlay
         local function onChild(child)
             local ep = (child.Name == "ErrorPrompt") and child or child:FindFirstChild("ErrorPrompt", true)
             if not ep then return end
             task.defer(function()
                 task.wait(0.4)
-                if not ep.Parent then return end
+                if not ep.Parent or gui~=rpg or layer~=overlay or rpg.Parent~=M.S.CoreGui
+                    or overlay.Parent~=rpg or not ep:IsDescendantOf(overlay) then return end
                 local vis = true
                 pcall(function()
                     if rpg:IsA("ScreenGui") and not rpg.Enabled then vis = false end
@@ -2181,7 +2202,7 @@ function M.RECON.hook()
                 if vis then M.RECON.handleErrorSignal("") end
             end)
         end
-        M.U.connect(overlay.DescendantAdded, function(child)
+        layerConn=M.U.connect(overlay.DescendantAdded, function(child)
             if child.Name == "ErrorPrompt" then onChild(child) end
         end)
         local curEp = overlay:FindFirstChild("ErrorPrompt", true)
@@ -2189,9 +2210,17 @@ function M.RECON.hook()
     end
     local function watchGui(rpg)
         if not rpg or rpg.Name ~= "RobloxPromptGui" then return end
-        M.U.connect(rpg.ChildAdded, function(c)
-            if c.Name == "promptOverlay" then watchOverlay(rpg, c) end
-        end)
+        if rpg.Parent~=M.S.CoreGui then return end
+        if gui~=rpg then
+            M.U.disconnect(guiConn)
+            clearLayer()
+            gui,guiConn=rpg,nil
+        end
+        if not guiConn or not guiConn.Connected then
+            guiConn=M.U.connect(rpg.ChildAdded, function(c)
+                if c.Name == "promptOverlay" then watchOverlay(rpg, c) end
+            end)
+        end
         local ov = rpg:FindFirstChild("promptOverlay")
         if ov then watchOverlay(rpg, ov) end
     end
@@ -2202,7 +2231,7 @@ function M.RECON.hook()
 end
 
 --====================================================================
--- 5. ONE-SHOT RED CANNON PATCHER (Join Only, Zero Watchers / Zero getgc)
+-- 5. JOIN CONFIG (one Red Cannon pass, two bounded progression rechecks)
 
 --====================================================================
 M.RC = {}
@@ -2228,25 +2257,43 @@ function M.RC.profile(t)
         and type(rawget(t.toys,"progblender"))=="boolean" and type(rawget(t.autofarm,"field1"))=="string"
 end
 
-function M.RC.patchTable(tbl, depth, visited, live)
+-- Require both markers before touching a generic UI root.
+function M.RC.toggleRoot(t)
+    local blender,rejoin=false,false
+    for k in pairs(t) do
+        if type(k)=="string" then
+            local key=M.RC.normKey(k)
+            if key=="progblender" then blender=true end
+            if key=="autorejoin" then rejoin=true end
+            if blender and rejoin then return true end
+        end
+    end
+    return false
+end
+
+function M.RC.patchTable(tbl, depth, visited, live, progressionOnly)
     if type(tbl) ~= "table" or depth > 4 or visited[tbl] then return false, false end
     visited[tbl] = true
     local changed, confirmed = false, false
-    if live and M.RC.profile(tbl) and type(rawget(tbl.vars,"cannon"))=="boolean" then
+    if live and not progressionOnly and M.RC.profile(tbl) and type(rawget(tbl.vars,"cannon"))=="boolean" then
         if not tbl.vars.cannon and pcall(function() tbl.vars.cannon=true end) then changed=tbl.vars.cannon==true end
         confirmed=tbl.vars.cannon==true
     end
     for k, v in pairs(tbl) do
         local key = M.RC.normKey(k)
         local rc = M.RC.isRedCannonKey(key)
-        if rc or M.RC.isDisableKey(key) then
+        if progressionOnly and (rc or key=="autorejoin") then
+            -- Leave unrelated live choices alone after initial setup.
+        elseif rc or M.RC.isDisableKey(key) then
             if type(v) == "boolean" then
                 if v ~= rc and pcall(function() tbl[k] = rc end) then changed = true end
                 if rc and rawget(tbl,k) == true then confirmed = true end
             elseif type(v) == "table" then
+                local toggle=false
                 for _, field in ipairs(TOGGLE_FIELDS) do
                     local value = rawget(v,field)
                     if type(value) == "boolean" then
+                        toggle=true
                         if value ~= rc then
                             local setter
                             if live then
@@ -2267,9 +2314,13 @@ function M.RC.patchTable(tbl, depth, visited, live)
                         break
                     end
                 end
+                if key=="prog" and not toggle then
+                    local c,f=M.RC.patchTable(v,depth+1,visited,live,progressionOnly)
+                    changed,confirmed=changed or c,confirmed or f
+                end
             end
         elseif type(v) == "table" then
-            local c, f = M.RC.patchTable(v,depth+1,visited,live)
+            local c, f = M.RC.patchTable(v,depth+1,visited,live,progressionOnly)
             changed, confirmed = changed or c, confirmed or f
         end
     end
@@ -2305,7 +2356,7 @@ function M.RC.patchJsonPreBoot()
                     local raw = M.U.readStr(p)
                     if raw and #raw >= 2 and #raw <= 300000 and raw:match("^%s*{") then
                         local rl = raw:lower()
-                        if rl:find("progblender",1,true) or (rl:find("red",1,true) and rl:find("cannon",1,true)) then
+                        if rl:find('"prog[%s_%-]*blender"%s*:') or (rl:find("red",1,true) and rl:find("cannon",1,true)) then
                             local okD, data = pcall(M.S.HttpService.JSONDecode, M.S.HttpService, raw)
                             if okD and type(data) == "table" then
                                 local changed = M.RC.patchTable(data, 1, {}, false)
@@ -2324,7 +2375,7 @@ function M.RC.patchJsonPreBoot()
     pcall(scan, ".", 0)
 end
 
-function M.RC.postBootOneShot()
+function M.RC.postBootOneShot(progressionOnly)
     local visited = {}
     local roots = { "AtlasConfig", "AtlasSettings", "Atlas", "atlas", "Toggles", "Flags", "Options" }
     for _, container in ipairs({ env, _G }) do
@@ -2332,8 +2383,8 @@ function M.RC.postBootOneShot()
             for _, key in ipairs(roots) do
                 local sub = rawget(container, key)
                 local scoped = key:lower():find("atlas",1,true)
-                if type(sub) == "table" and (scoped or (rawget(sub,"progblender") ~= nil and rawget(sub,"autorejoin") ~= nil)) then
-                    local _, found = M.RC.patchTable(sub, 1, visited, true)
+                if type(sub) == "table" and (scoped or M.RC.toggleRoot(sub)) then
+                    local _, found = M.RC.patchTable(sub, 1, visited, true, progressionOnly)
                     if found then M.ST.rcConfirmed = true end
                 end
             end
@@ -2342,6 +2393,14 @@ function M.RC.postBootOneShot()
 end
 
 --====================================================================
+function M.RC.recheck(now)
+    local st=M.ST
+    if not st.progCheckAt or now<st.progCheckAt or BUS.isReconnecting then return end
+    st.progChecks=(st.progChecks or 0)+1
+    st.progCheckAt=st.progChecks<2 and now+10 or nil
+    M.RC.postBootOneShot(true)
+end
+
 -- 6. THREAD 1 (1.5s): CONVERT TRACKER, VFX DRAIN & XZ ANTI-STUCK
 
 --====================================================================
@@ -2954,16 +3013,19 @@ end
 -- Fixed scalar samples. Never hold a per-object memory report.
 function M.TELEM.sampleMemory(now)
     local st,stats=M.ST,M.S.Stats
-    if now<(st.nextMemSample or 0) then return end
-    st.nextMemSample=now+60
-    st.textureMb,st.luaMb,st.objectMb,st.fxMb=nil,nil,nil,nil
-    st.vmMb,st.objCount,st.soundMb=nil,nil,nil
+    -- Sample the two light counters on the same tick as total RAM.
+    st.vmMb,st.objCount=nil,nil
     if type(gcinfo)=="function" then
         local ok,kb=pcall(gcinfo)
         if ok and type(kb)=="number" and kb>=0 then st.vmMb=math.floor(kb/1024+0.5) end
     end
     local ok,n=pcall(function() return stats.InstanceCount end)
     if ok and type(n)=="number" and n>=0 then st.objCount=math.floor(n) end
+    if now<(st.nextMemSample or 0) and now>=(st.memAt or 0) then return end
+    st.memAt=now
+    st.nextMemSample=now+60
+    st.textureMb,st.luaMb,st.objectMb,st.fxMb=nil,nil,nil,nil
+    st.soundMb=nil
     if not stats or not stats.MemoryTrackingEnabled then return end
     local function read(tag)
         local ok,n=pcall(function() return stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag[tag]) end)
@@ -2976,29 +3038,54 @@ function M.TELEM.sampleMemory(now)
     pcall(function() if Enum.DeveloperMemoryTag.Sounds then st.soundMb=read("Sounds") end end)
 end
 
+-- Five pressure tiers. Shorten stale reference checks first, not scan budgets.
+M.TELEM.tiers={{4.5,240,180},{3,180,135},{2,150,120},{1.5,120,90},{1,105,80}}
+function M.TELEM.pressure(st,mb,now)
+    local tier=mb<800 and 1 or mb<1000 and 2 or mb<1200 and 3 or mb<1400 and 4 or 5
+    local t=M.TELEM.tiers[tier]
+    local busy=now<(st.lightUntil or 0) or now<(st.delayUntil or 0)
+    st.ramTier=tier
+    st.auditInterval,st.cosInterval,st.facesInterval=t[1],t[2],t[3]
+    if busy then
+        st.cosInterval,st.facesInterval=240,180
+    end
+    if st.ramDelta and st.ramDelta>=32 then st.auditInterval=1 end
+end
 function M.TELEM.checkRamAndFlush(now)
     if BUS.isReconnecting then return end
     local st = M.ST
     local mb = M.U.getRamMb()
     st.lastRamMb = mb or 0
     if not M.CFG.EARLY_PARTICLES and mb and mb<=M.CFG.RAM_TRIM_MB then st.trimPass=nil st.emptyPasses=0 end
-    if mb and mb<M.CFG.RAM_OOM_MB and (st.reportPage==9 or st.reportPage==11 or mb>M.CFG.RAM_TRIM_MB) then
+    if mb and mb<M.CFG.RAM_OOM_MB then
         pcall(M.TELEM.sampleMemory,now)
+    else
+        st.vmMb,st.objCount,st.soundMb,st.nextMemSample=nil,nil,nil,nil
+        st.textureMb,st.luaMb,st.objectMb,st.fxMb=nil,nil,nil,nil
     end
+    if st.lastDeltaAt and (now<st.lastDeltaAt or now-st.lastDeltaAt>2*(M.CFG.SLOW_TICK or 30)+1) then
+        st.ramSamples,st.ramIndex={},0
+        st.growthAt,st.growthRuns,st.growthUntil=nil,0,nil
+    end
+    st.lastDeltaAt=now
     if mb then
         st.ramPeak=math.max(st.ramPeak,mb)
         st.ramDelta=nil
+        st.vmDelta,st.objDelta=nil,nil
         local nearest=46
         for _,sample in pairs(st.ramSamples) do
             local distance=math.abs(now-sample.at-300)
             if distance<nearest then
                 nearest=distance
                 st.ramDelta=math.floor(mb-sample.mb+0.5)
+                st.vmDelta=st.vmMb and sample.vm and st.vmMb-sample.vm or nil
+                st.objDelta=st.objCount and sample.objects and st.objCount-sample.objects or nil
             end
         end
         st.ramIndex=st.ramIndex%12+1
         local slot=st.ramSamples[st.ramIndex] or {}
-        slot.at,slot.mb=now,mb
+        M.TELEM.pressure(st,mb,now)
+        slot.at,slot.mb,slot.vm,slot.objects=now,mb,st.vmMb,st.objCount
         st.ramSamples[st.ramIndex]=slot
         -- Two independent five-minute windows. A single loading spike is insufficient.
         if not st.growthAt or now<st.growthAt or now-st.growthAt>360 then
@@ -3009,7 +3096,9 @@ function M.TELEM.checkRamAndFlush(now)
         end
         if st.growthRuns>=2 then st.growthUntil=now+65 else st.growthUntil=nil end
     else
-        st.ramDelta=nil
+        st.ramDelta,st.vmDelta,st.objDelta,st.ramTier=nil,nil,nil,nil
+        st.auditInterval,st.cosInterval,st.facesInterval=nil,nil,nil
+        st.growthAt,st.growthRuns,st.growthUntil=nil,0,nil
     end
     if mb and mb >= M.CFG.RAM_CRITICAL_MB then
         pcall(M.U.sendWebhook,"Critical OOM", "RAM "..M.U.fmtRam(mb).." | "..tostring(BUS.progSummary),
@@ -3259,10 +3348,10 @@ function M.BOOT.renderPolicy(now)
     local st=M.ST
     if not BUS.atlasReady or BUS.isReconnecting or not st.render3D then return end
     if not (M.CFG.DISABLE_3D_ON_SETTLE or st.manual2DLocked) then return end
-    if st.previewAt then
+    if st.previewAt and not st.renderRetryAt then
         if now-st.previewAt<30 or now>=(st.delayUntil or 0)
             or (st.longGaps or 0)-(st.previewGaps or 0)<2 then return end
-    elseif st.manual3DOverride then return end
+    elseif st.manual3DOverride and not (st.previewAt and st.renderRetryAt) then return end
     if now<(st.renderRetryAt or 0) then return end
     st.renderRetryAt=now+60
     if M.U.set3D(false) then
@@ -3283,10 +3372,15 @@ end
 function M.BOOT.visualTick(now)
     local st=M.ST
     local light=now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+    if st.faceBatch and now>=st.faceBatch.deadline then st.faceBatch=nil st.nextFaces=now+30+SLOT end
     if M.COS then pcall(M.COS.tick,now) end
-    if M.CFG.TRIM_BEE_FACES then pcall(M.VFX.faceTick,now) end
+    local trimDue=M.CFG.EARLY_PARTICLES and st.nextTrim and now>=st.nextTrim
+    if M.CFG.TRIM_BEE_FACES and not st.trimPass and not st.cosPass and not light
+        and (not trimDue or st.faceBatch) then
+        pcall(M.VFX.faceTick,now)
+    end
     if st.render3D and M.BOOT.renderPolicy then M.BOOT.renderPolicy(now) end
-    if st.render3D==false and (st.trimPass or (now>=(st.nextTrim or 0)
+    if st.render3D==false and (st.trimPass or (not st.cosPass and not st.faceBatch and now>=(st.nextTrim or 0)
         and (M.CFG.EARLY_PARTICLES or (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB))) then
         if not M.BOOT.measure("TRIM",M.VFX.trimTick,now) then st.trimPass=nil st.nextTrim=now+300 end
     end
@@ -3304,7 +3398,7 @@ function M.BOOT.visualTick(now)
     if now<(st.nextHud or 0) then return end
     if page==6 and n==st.lastQueue and st.lastDrops==st.vfxDropped and now<(st.expireHud or 0) then return end
     if page==6 or (page==4 and st.render3D) or page==7 or page==8 then
-        st.nextHud=now+(light and 9 or (page>=7 and 6 or M.CFG.FAST_TICK))
+        st.nextHud=now+((light or BUS.isConverting or (st.ramTier or 0)>=4) and 9 or (page>=7 and 6 or M.CFG.FAST_TICK))
         st.lastQueue,st.lastDrops,st.expireHud=n,st.vfxDropped,now+6
         M.BOOT.measure("HUD",M.UI.refreshPill)
     end
@@ -3527,6 +3621,7 @@ function M.BOOT.run()
     if failed then M.RECON.trigger("Atlas runtime","normal") return end
     M.ST.lastActClock = os.clock()
     M.ST.readyAt = M.ST.lastActClock
+    M.ST.progChecks,M.ST.progCheckAt=0,M.ST.readyAt+5
     M.ST.bootStart=nil
     if abortBoot() then return end
     M.BOOT.cancelTimer()
@@ -3549,6 +3644,7 @@ function M.BOOT.run()
             end
             local st=M.ST
             if not BUS.isReconnecting then pcall(M.BOOT.visualTick,os.clock()) end
+            if st.progCheckAt then pcall(M.RC.recheck,os.clock()) end
             st.tickWork=math.max(0,os.clock()-start)
             st.tickWait=math.max(0.05,M.CFG.FAST_TICK-st.tickWork)
             task.wait(st.tickWait)

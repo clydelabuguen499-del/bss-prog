@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.9.7 | Exact Blender RJ | Zero Blender RJ + Blueberry floors | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.9.14 | Active gear only | Exact Blender deficits | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -40,8 +40,8 @@ P.CFG = {
     AUTO_EQUIP_BEST_GEAR     = true,  -- Re-equip higher-tier owned gear if respawn/lag left old gear equipped
     AUTO_RJ_BASIC_BEES       = true,  -- Safe Auto-RJ ONLY on confirmed ungifted Basic Bees
     AUTO_BUY_BLENDER_RJ      = true,  -- Only the missing jelly for one eligible craft
-    AUTO_BUY_SURPLUS_RJ      = false,  -- Surplus-only RJ buyer (25B+, strictly above reservedHoney)
-    RJ_TARGET_STOCK          = 600,   -- Keep RJ topped up for Blender + Basic-only rolling
+
+
     AUTO_BASELINE_BEE_LEVEL = true,
     AUTO_TREATS              = true,  -- Regular Treats ONLY (Vicious Lv12 -> Overflow 10/12/15)
     TREAT_BATCH_MIN          = 1000,
@@ -176,7 +176,7 @@ P.PRO_SHOP = {
     {name="Belt Bag",slot="Belt",cost=440000,earlyStingers=true,mats={Pineapple=50,SunflowerSeed=50,Stinger=3}},
 }
 P.GUARDS = {
-    {name="Elite Blue Guard",slot="LeftGuard",minBees=20,cost=5000000,requires="Honey Dipper",
+    {name="Elite Blue Guard",slot="LeftGuard",minBees=23,cost=5000000,requires="Honey Dipper",
         mats={BlueExtract=3,Blueberry=50,RoyalJelly=5,MoonCharm=15}},
     {name="Elite Red Guard",slot="RightGuard",minBees=22,cost=5000000,requires="Honey Dipper",
         earlyStingers=true, mats={RedExtract=3,Strawberry=50,RoyalJelly=5,Stinger=5}},
@@ -314,7 +314,7 @@ P.GEAR_LADDER = {
 
     -- Phase 2: Blue Core
     { phase = 2, name = "Bubble Mask",           cat = "Accessory", slot = "Hat",        cost = 100000000,     minBees = 34,
-      reserveFromBees = 28, mats = { Blueberry = 500, BlueExtract = 50, Oil = 25, Glitter = 15 } },
+      reserveFromBees = 34, mats = { Blueberry = 500, BlueExtract = 50, Oil = 25, Glitter = 15 } },
     { phase = 2, name = "Diamond Mask",          cat = "Accessory", slot = "Hat",        cost = 5000000000,    minBees = 36,
       isDiamondMask = true, reserveFromBees = 35,
       mats = { BlueExtract = 250, Oil = 150, Glitter = 100, Diamond = 5, ComfortingVial = 1 } },
@@ -428,7 +428,20 @@ P.EQUIP_BUCKETS = {
 --====================================================================
 -- 2. UTILITIES, BACKOFF & COMPACT HUD (Y=88, ABOVE ATLAS PILL)
 --====================================================================
-function P.normStr(s) return (string.gsub(string.lower(tostring(s or "")), "%s+", "")) end
+-- Only immutable names are memoized. Never retain counts, balances or ownership.
+P.normalizedNames={}
+P.normalizedCount=0
+function P.normStr(s)
+    local key=tostring(s or "")
+    local known=P.normalizedNames[key]
+    if known then return known end
+    local normalized=string.gsub(string.lower(key), "%s+", "")
+    if #key<=64 and P.normalizedCount<768 then
+        P.normalizedNames[key]=normalized
+        P.normalizedCount=P.normalizedCount+1
+    end
+    return normalized
+end
 
 function P.fmtNum(n)
     n = tonumber(n) or 0
@@ -455,6 +468,7 @@ end
 
 -- All callers use protected calls. Reject stale coroutines after any yield.
 function P.callRemote(remote, ...)
+    P.ST.itemPass=nil
     if not P.ready() or not remote or not remote.Parent then return nil end
     local action, payload = ...
     if action == "Purchase" and (type(payload) ~= "table"
@@ -812,7 +826,7 @@ function P.getItemCount(eggs, name)
     local target = P.normStr(name)
     -- Build the fallback index lazily, once per read-only planning pass.
     -- Preserve exact-key and alias precedence, including the first normalized match.
-    local plan = P.ST.gearPlan
+    local plan = P.ST.gearPlan or P.ST.itemPass
     if plan and plan.stats.Eggs == eggs then
         local index = plan.itemIndex
         if not index then
@@ -836,14 +850,15 @@ function P.getItemCount(eggs, name)
         end
         return hit and index[hit] or 0
     end
+    -- Remote verification reads live counts. Resolve alias names outside the inventory loop.
+    local matches
+    if aliases then
+        matches={}
+        for _,alias in ipairs(aliases) do matches[P.normStr(alias)]=true end
+    end
     for k, val in pairs(eggs) do
-        local nk = P.normStr(k)
-        if nk == target then return tonumber(val) or 0 end
-        if aliases then
-            for _, ak in ipairs(aliases) do
-                if nk == P.normStr(ak) then return tonumber(val) or 0 end
-            end
-        end
+        local nk=P.normStr(k)
+        if nk==target or (matches and matches[nk]) then return tonumber(val) or 0 end
     end
     return 0
 end
@@ -1318,7 +1333,8 @@ function P.analyzeHive(stats)
     if not cellsFolder then return nil end
 
     local quickFilled = 0
-    for _, c0 in ipairs(cellsFolder:GetChildren()) do
+    local cells=cellsFolder:GetChildren()
+    for _, c0 in ipairs(cells) do
         local ct0 = c0:FindFirstChild("CellType")
         local s0 = ct0 and tostring(ct0.Value or "") or ""
         if s0 ~= "" and s0 ~= "Empty" and s0 ~= "Locked" and s0 ~= "None" then quickFilled = quickFilled + 1 end
@@ -1336,7 +1352,7 @@ function P.analyzeHive(stats)
     }
     local visUnlocked, seenCells = 0, {}
 
-    for _, cell in ipairs(cellsFolder:GetChildren()) do
+    for _, cell in ipairs(cells) do
         local ctObj = cell:FindFirstChild("CellType")
         if ctObj then
             local cx, cy = cell:FindFirstChild("CellX"), cell:FindFirstChild("CellY")
@@ -1576,8 +1592,7 @@ end
 
 -- Purchase bounds do not affect the use of equipment already owned.
 function P.guardRange(g,count,incomplete)
-    return count>=g.minBees and (not g.maxBees or (not incomplete
-        and math.max(count,P.ST.guardPeak or 0)<=g.maxBees))
+    return not incomplete and count>=g.minBees and (not g.maxBees or math.max(count,P.ST.guardPeak or 0)<=g.maxBees)
 end
 
 function P.guardAllowed(name,stats,count,incomplete)
@@ -1628,6 +1643,9 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     elseif P.normStr(itemName):sub(-5)=="guard" then
         if not info or not P.guardAllowed(itemName,stats,info.filledBees,info.guardCountIncomplete)
             or P.readOwned(stats,itemName,slot) then return false end
+        for _,g in ipairs(P.GUARDS) do
+            if g.name==itemName and not P.sideMatsReady(stats.Eggs,info,g) then return false end
+        end
     end
     local beforeHoney = P.getHoney(nil)
     if expectedCost and beforeHoney < expectedCost + (spendFloor or 0) then return false end
@@ -1940,7 +1958,7 @@ function P.allowHiveDispatch(info, cell, item, fallback)
     if bee ~= cell.beeType then return false end
     if item == "Treat" then return true end
     if (P.ST.rjSkipCells[key] or 0) > os.clock() then return false end
-    if item ~= "RoyalJelly" or fallback or bee ~= "Basic" or cell.gifted or not BUS.hiveBurstActive
+    if item ~= "RoyalJelly" or info.guardCountIncomplete or fallback or bee ~= "Basic" or cell.gifted or not BUS.hiveBurstActive
         or not P.canRollBasic(info.filledBees, info.rjLeft, info.guardNeed) then return false end
     return confirmUngiftedLive(obj, raw)
 end
@@ -2425,8 +2443,14 @@ function P.checkBlendRJ(stats)
     return false
 end
 
+-- Save honey for slot progression and the honey-only Dipper.
+-- At 33 the backpack needs Glitter/Soft Wax. A mask must wait for both pieces.
+function P.paidJellyStage(n)
+    return type(n)=="number" and n%1==0 and n>=1 and n<=50 and (n<=25 or n>=33)
+end
 function P.buyExactRJRemote(itemEvent,statsEvent,qty,beforeRJ,protectedHoney,recipe)
     local st=P.ST
+    if not P.paidJellyStage(st.lastFilledBees) or not st.lastHiveRef or not recipe then return false end
     if not P.CFG.AUTO_BUY_BLENDER_RJ or not P.CFG.AUTO_BLENDER or not P.actionReady()
         or st.rjReceipt or P.isBackedOff("BuyRJ") or not itemEvent or not itemEvent.Parent
         or not statsEvent or not statsEvent.Parent or type(qty)~="number" or qty%1~=0 or qty<1 or qty>50
@@ -2444,15 +2468,21 @@ function P.buyExactRJRemote(itemEvent,statsEvent,qty,beforeRJ,protectedHoney,rec
     local serverH=tonumber(live.Honey)
     if live.Honey~=nil and (not serverH or not (serverH>=0 and serverH<math.huge)) then return false end
     -- A fresh stats read can cross a hive or gear gate. Recompute before committing.
-    if st.lastHiveRef and beforeHoney then
+    if not st.lastHiveRef or not beforeHoney then return false end
+    do
         local ref=st.lastHiveRef
         local valid,info=pcall(P.analyzeHive,live)
         if not valid or not info or info.hive~=ref or info.guardCountIncomplete
             or info.filledBees~=st.lastFilledBees or P.beltPending(live,info.filledBees) then return false end
         local safe,step,lock,stall,keep,label,price,floor=pcall(P.evaluateLadder,live,live.Eggs,info,
             math.min(beforeHoney,serverH or beforeHoney))
-        if not safe or lock or type(keep)~="number" then return false end
+        if not safe or step or lock or not st.blendTarget or info.blendTarget~=st.blendTarget or type(keep)~="number" then return false end
         protectedHoney=math.max(protectedHoney,P.blendBudget(step,keep,price,floor))
+        local cap=P.getSlotBracketCap(live)
+        if not info.totalSlots or not cap then return false end
+        if info.totalSlots<cap and info.totalSlots>=25 then
+            protectedHoney=protectedHoney+P.getSlotCost(info.totalSlots+1)
+        end
     end
     if not beforeHoney or not (beforeHoney-protectedHoney>=qty*1000000)
         or (serverH and not (serverH-protectedHoney>=qty*1000000))
@@ -2475,36 +2505,6 @@ function P.buyExactRJRemote(itemEvent,statsEvent,qty,beforeRJ,protectedHoney,rec
     P.blendStatus(st.rjReceipt and st.rjReceipt.partial and "RJ | Partial credit"
         or (st.rjReceipt and not st.rjReceipt.unchanged and not st.rjReceipt.rejected and "RJ | Verify inventory")
         or (key.." needs RoyalJelly +"..qty))
-    return false
-end
-
--- Surplus-Only Royal Jelly Buyer (1M Honey each; strictly uses true surplus above Gear + Hive Slot!)
-function P.buySurplusRJRemote(itemEvent, statsEvent, qty, beforeRJ, protectedHoney)
-    if P.ST.rjReceipt or P.ST.blendRJKey then return false end
-    qty = math.floor(tonumber(qty) or 0)
-    if not P.ready() or not itemEvent or not statsEvent or not P.actionReady() or P.isBackedOff("BuyRJ")
-        or type(protectedHoney) ~= "number" or protectedHoney < 0 or qty < 10 or qty > 50
-        or type(beforeRJ) ~= "number" or beforeRJ + qty > P.CFG.RJ_TARGET_STOCK then return false end
-    local beforeHoney = P.readLocal("Honey")
-    if not beforeHoney or beforeHoney - protectedHoney < qty * 1000000 then return false end
-    P.markAction()
-    local name = P.ST.payloadCursor.BuyRJ==2 and "Royal Jelly" or "RoyalJelly"
-    pcall(P.callRemote,itemEvent,"Purchase",{Category="Eggs",Type=name,Amount=qty})
-    task.wait(P.CFG.VERIFY_WAIT)
-    local okF, fresh = pcall(function() return P.callRemote(statsEvent) end)
-    local afterRJ = (okF and type(fresh) == "table") and P.getItemCount(fresh.Eggs, "RoyalJelly") or beforeRJ
-    if not P.ready() then return false end
-    -- An unchanged balance can still be a delayed snapshot. Never replay this order.
-    if okF and type(fresh)=="table" and type(fresh.Eggs)=="table" and afterRJ==beforeRJ
-        and P.readLocal("Honey")==beforeHoney and tonumber(fresh.Honey)==beforeHoney then
-        P.ST.payloadCursor.BuyRJ = name=="RoyalJelly" and 2 or 1
-    end
-    if afterRJ > beforeRJ then
-        P.recordSuccess("BuyRJ")
-        P.setHUD("Bought " .. (afterRJ - beforeRJ) .. " RJ (Surplus)", true)
-        return true
-    end
-    P.recordFail("BuyRJ",30)
     return false
 end
 
@@ -2558,6 +2558,14 @@ function P.hasAllMats(eggs, mats, extraLock)
     return true
 end
 
+-- Side purchases must leave direct ingredients for the current gear.
+-- A ready or retrying purchase may no longer have an active Blender order.
+function P.sideMatsReady(eggs,info,gear)
+    local target=info.gearTarget or info.blendTarget
+    local reserve=target and target~=gear and target.mats or nil
+    return P.hasAllMats(eggs,gear.mats,reserve)
+end
+
 -- Optional purchases use the existing guard/hat scheduler. No new progression gate.
 function P.proShopEligible(stats,info,gear)
     local n=info and info.filledBees
@@ -2566,7 +2574,7 @@ function P.proShopEligible(stats,info,gear)
         or type(stats.Eggs)~="table" or P.isBackedOff(gear.name)
         or not P.hasOwned(stats,"Honey Dipper","Collector") or not P.hasOwned(stats,"Port-O-Hive","Container")
         or P.hasOwned(stats,gear.name,gear.slot) or P.getEquippedRankInSlot(stats,gear.slot)>=2
-        or not P.hasAllMats(stats.Eggs,gear.mats) then return false end
+        or not P.sideMatsReady(stats.Eggs,info,gear) then return false end
     for name,rank in pairs(P.TIERS[gear.slot]) do
         if rank>=2 and P.ST.sessionOwned[name] then return false end
     end
@@ -2601,7 +2609,7 @@ function P.hatEligible(stats,info)
     local n=info.filledBees
     return P.CFG.AUTO_PROPELLER_HAT and type(n)=="number" and n>=hat.minBees and n<=50
         and not info.guardCountIncomplete and type(stats)=="table" and type(stats.Eggs)=="table"
-        and P.hasAllMats(stats.Eggs,hat.mats) and not P.isBackedOff(hat.name)
+        and P.sideMatsReady(stats.Eggs,info,hat) and not P.isBackedOff(hat.name)
         and P.hasOwned(stats,"Honey Dipper","Collector") and P.hasOwned(stats,"Port-O-Hive","Container")
         and not P.hasOwned(stats,hat.name,hat.slot) and P.getEquippedRankInSlot(stats,"Hat")<2
 end
@@ -2612,7 +2620,7 @@ function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
     if count<10 or locked or type(stats.Eggs)~="table"
         or (step and step.phase~=1) then return nil end
     local eggs=stats.Eggs
-    local diamond=count>=35 and not P.hasOwned(stats,"Diamond Mask","Hat")
+    local diamond=count>=36 and P.bubbleDone(stats) and not P.hasOwned(stats,"Diamond Mask","Hat")
     local keep=math.max(reserved,step and step.cost or 0,diamond and P.DIAMOND_LOCK.Honey or 0)
     if count<cap then
         if info.totalSlots<cap then keep=keep+P.getSlotCost(info.totalSlots+1) end
@@ -2632,7 +2640,8 @@ function P.guardPlan(stats,info,honey,cap,reserved,locked,step,needEgg)
             if P.hasOwned(stats,g.name,g.slot) then
                 blocked[g.slot]=true
             elseif P.hasOwned(stats,g.requires,g.requires=="Compressor" and "Container" or "Collector")
-                and P.hasAllMats(eggs,g.mats,diamond and P.DIAMOND_LOCK or nil) then
+                and P.sideMatsReady(eggs,info,g)
+                and (not diamond or P.hasAllMats(eggs,g.mats,P.DIAMOND_LOCK)) then
                 -- Hold the cheaper fallback while an Elite is funded or retrying.
                 blocked[g.slot]=true
                 local stingers=P.getItemCount(eggs,"Stinger")
@@ -2741,7 +2750,7 @@ function P.phaseOneAllowed(stats,info,gear)
             local eggs=stats.Eggs
             if P.saveStingers(gear,stats,eggs,info)
                 and P.getItemCount(eggs,"Stinger")<P.EVENT_VICIOUS.cost+gear.mats.Stinger then return false end
-            local lock=n>=35 and not P.hasOwned(stats,"Diamond Mask","Hat") and P.DIAMOND_LOCK or nil
+            local lock=n>=36 and P.bubbleDone(stats) and not P.hasOwned(stats,"Diamond Mask","Hat") and P.DIAMOND_LOCK or nil
             return P.hasAllMats(eggs,gear.mats,lock)
         end
     end
@@ -2767,6 +2776,7 @@ end
 -- CRITICAL FIX: reservedHoney protects priority gear Honey (esp. Diamond Mask 5B & Coco Set 10B/25B)
 -- from ALL Hive Slots (including 36-40!), Sprinklers, and Treats even while mats/eggs are still accumulating!
 function P.evaluateLadder(stats, eggs, hiveInfo, honey)
+    hiveInfo.blendTarget,hiveInfo.gearTarget=nil,nil
     local filledBees = hiveInfo.filledBees
     local hasBubble  = P.bubbleDone(stats)
     local hasDiamond = P.hasOwned(stats, "Diamond Mask", "Hat")
@@ -2778,7 +2788,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
     local buckoQuests = P.getBuckoQuests(stats)
     local beltHold=P.beltPending(stats,filledBees)
     local beltCost=beltHold and P.PETAL.cost or 0
-    local reservedHoney=beltCost+((filledBees>=35 and not hasDiamond) and P.DIAMOND_LOCK.Honey or 0)
+    local reservedHoney=beltCost+((filledBees>=36 and hasPorc and hasBubble and not hasDiamond) and P.DIAMOND_LOCK.Honey or 0)
 
     -- 1. Pure-Honey Starter Gear (strictly starts at Magnet)
     local starterDone = P.hasOwned(stats, "Honey Dipper", "Collector") and P.hasOwned(stats, "Port-O-Hive", "Container")
@@ -2801,7 +2811,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
         end
     end
 
-    -- 2. Always lock 5B Honey for Diamond Mask at 35B+ (ALL slots 35-50, Sprinklers & Treats!)
+    -- 2. Select one active step. Hive savings continue until the gear gate.
     local primaryReserved = false
     local firstLabel, firstHoneyLock = nil, nil
     local viciousPending = (filledBees >= 35) and hiveInfo.hasVicious
@@ -2817,7 +2827,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 break
             end
             if P.isBackedOff(step.name) then firstLabel="Petal Belt retry"; break end
-            if P.getItemCount(eggs,"SpiritPetal")<1 then firstLabel="Spirit Petal 0/1"; break end
+            if P.getItemCount(eggs,"SpiritPetal")<1 then hiveInfo.blendTarget=step; firstLabel="Spirit Petal 0/1"; break end
             if P.hasOwned(stats,step.name,step.slot) then firstLabel="Verify Petal Belt"; break end
         end
         if step.isDiamondMask and not hasBubble then
@@ -2829,6 +2839,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             or (step.name~="Bubble Mask" and not P.hasOwned(stats,step.name,step.slot))
         if step.phase==1 and hasPorc and filledBees>=35 then missing=false end
         if not P.isBlacklisted(step.name) and missing then
+            hiveInfo.gearTarget=step
             if step.phase==1 and (not starterDone or hiveInfo.guardCountIncomplete) then
                 firstLabel="Check starter gear / hive"
                 break
@@ -2845,6 +2856,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                     v=math.max(0,P.getItemCount(eggs,"ComfortingVial")-P.DIAMOND_LOCK.ComfortingVial)
                 end
                 if v and v<step.vialCount then
+                    hiveInfo.blendTarget=step
                     firstLabel=step.name.." | "..k.." Vial "..v.."/"..step.vialCount
                     break
                 end
@@ -2856,10 +2868,11 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 break
             end
             if P.isBackedOff(step.name) or filledBees < (step.minBees or 0) then
-                bypassed = true
+                firstLabel=step.name.." retry"; break
             elseif step.isDiamondMask and diamondEggStall then
-                bypassed = true
-                firstLabel = firstLabel or ("DiaMask(" .. diamondEggs .. "/5E)")
+                hiveInfo.blendTarget=step
+                firstLabel = "DiaMask(" .. diamondEggs .. "/5E)"
+                break
             elseif (step.slot=="LeftGuard" or step.slot=="RightGuard")
                 and not P.guardAllowed(step.name,stats,filledBees) then
                 -- Never reserve or order a locked guard, even with fewer than five Diamond Eggs.
@@ -2874,10 +2887,11 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 bypassed = true
             end
 
+            if bypassed then hiveInfo.gearTarget=nil end
             if not bypassed then
                 -- ALWAYS protect Diamond Mask mats & 5B Honey from ALL Phase 3-5 gear whenever Diamond Mask is unowned!
                 -- Also protect 250 Stingers from Cobalt/Crimson Guards while Vicious Bee is still unowned!
-                local protectDiamond = (not hasDiamond) and ((step.phase or 0) >= 3 or (step.phase==1 and filledBees>=35))
+                local protectDiamond = (not hasDiamond) and ((step.phase or 0) >= 3 or (step.phase==1 and filledBees>=36 and hasPorc))
                 local protectViciousStingers = P.saveStingers(step,stats,eggs,hiveInfo)
                 local extraLock = nil
                 if protectDiamond and protectViciousStingers then
@@ -2901,6 +2915,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
 
                 local inventory=step.isDiamondMask and maskBag or eggs
                 local matsOK = P.hasAllMats(inventory, step.mats, extraLock)
+                if not matsOK and step.mats then hiveInfo.blendTarget=step end
                 if filledBees<25 then
                     if beltHold then break end
                     -- Keep one egg funded and never place a pre-25 hive under a gear lock.
@@ -2925,7 +2940,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 local questOK = (not step.minBuckoQuests) or (buckoQuests >= step.minBuckoQuests)
 
                 -- Protect active priority gear Honey from Hive Slots/Sprinklers/Treats:
-                -- Diamond Mask 5B is ALWAYS locked at 35B+; Bubble Mask/Cobalt lock immediately; heavy P3-P5 gear locks once >=70% mats ready!
+                -- Diamond Mask lock starts at its gate; Bubble Mask/Cobalt lock immediately; heavy P3-P5 gear locks once >=70% mats ready!
                 if not primaryReserved then
                     local minRsvBees = step.reserveFromBees or (step.minBees or 25)
                     local canReserve = (filledBees >= minRsvBees) and (step.phase == 1 or hasPorc)
@@ -2949,10 +2964,7 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
                 else
                     local need=not badgeOK and (unknownBadges and "Badge data pending" or "Badge gate") or (not questOK and ("Bucko "..buckoQuests.."/"..step.minBuckoQuests))
                     firstLabel = firstLabel or (step.name .. ": " .. (need or P.getTopBottleneck(inventory, step.mats, extraLock)))
-                    -- If bot has 5/5 Diamond Eggs (not stalled on eggs) and is waiting on Diamond Mask mats, do NOT fall through to Phase 3-5!
-                    if step.phase==1 or step.isCocoGear or step.slot=="RightGuard" or (step.isDiamondMask and not diamondEggStall) then
-                        break
-                    end
+                    break
                 end
             end
         end
@@ -2963,6 +2975,25 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
         if hasDiamond or not hasBubble then firstLabel="Belt 15B | "..(firstLabel or "Check mats") end
     end
     local cap=P.getSlotBracketCap(stats)
+    -- Optional early guards get their own explicit turn only with the other
+    -- guard supplies ready. Never insert these into a different gear order.
+    if not firstLabel and not firstHoneyLock and filledBees>=22 and filledBees<25
+        and not hiveInfo.guardCountIncomplete and P.CFG.AUTO_GUARDS and starterDone then
+        for i=1,2 do
+            local g=P.GUARDS[i]
+            local key=i==1 and "BlueExtract" or "RedExtract"
+            local eligible=filledBees>=g.minBees and not P.hasOwned(stats,g.name,g.slot)
+                and not P.isBackedOff(g.name) and P.getItemCount(eggs,key)<g.mats[key]
+            for k,v in pairs(g.mats) do
+                if k~=key and P.getItemCount(eggs,k)<v then eligible=false end
+            end
+            if eligible then
+                hiveInfo.blendTarget=g
+                firstLabel=g.name.." | "..key
+                break
+            end
+        end
+    end
     local fallback = filledBees<cap and ("Hive "..filledBees.."/"..cap.."B") or (filledBees>=50 and "50 bees" or "Gear check")
     return nil, firstHoneyLock, diamondEggStall, reservedHoney, firstLabel or fallback
 end
@@ -3040,36 +3071,11 @@ function P.runAutoTreats(itemEvent, hatchEvent, statsEvent, eggs, hiveInfo, hone
 end
 
 --====================================================================
--- 7. PHASE-GATED BLENDER (SERVER-TIME CLAIM, RESERVES & COCO FAST-TRACK)
---====================================================================
-function P.getBlenderPhase(stats, eggs)
-    local hasBubble  = P.bubbleDone(stats)
-    local hasDiamond = P.hasOwned(stats, "Diamond Mask", "Hat")
-    local hasCobalt  = P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
-    local hasPetalB  = P.hasOwned(stats, "Petal Belt", "Belt")
-    local hasCoco    = P.hasOwned(stats, "Coconut Clogs", "Boots") and P.hasOwned(stats, "Coconut Canister", "Container")
-
-    if not hasBubble then return 1 end
-    if not hasDiamond then
-        local dStall = P.getItemCount(eggs, "Diamond") < 5
-        local dFull  = P.getItemCount(eggs, "Oil") >= 150 and P.getItemCount(eggs, "Glitter") >= 100 and P.getItemCount(eggs, "BlueExtract") >= 250
-        if not (dStall and dFull) then return 1 end
-    end
-    -- At 40+ prepare the belt even before Spirit Bear gives the petal.
-    if P.beltPending(stats,P.ST.lastFilledBees) then return 2 end
-    -- Below 40, retain FAST_TRACK_COCO.
-    -- Diamond supplies are complete during an egg stall. Cobalt cannot be bought yet.
-    -- Continue Petal/Coco preparation and return to Cobalt after Diamond ownership.
-    if hasDiamond and not hasCobalt then return 2 end
-    if not hasPetalB and not (P.CFG.FAST_TRACK_COCO and P.getItemCount(eggs, "SpiritPetal") < 1) then return 2 end
-    if not hasCoco or (hasDiamond and hasCobalt and not P.hasOwned(stats, "Crimson Guard", "RightGuard") and P.getItemCount(eggs, "Stinger") >= 80) then return 3 end
-    return 4
-end
-
+-- 7. ACTIVE EQUIPMENT BLENDER
 -- Elite goals track total purchase costs separately from Blender eligibility.
 -- Never treat the Diamond Mask's 250 missing extracts as a guard order.
 function P.eliteGoals(stats,count)
-    if not P.CFG.AUTO_GUARDS or count<20 or not P.hasOwned(stats,"Honey Dipper","Collector") then return end
+    if not P.CFG.AUTO_GUARDS or count<math.min(P.GUARDS[1].minBees,P.GUARDS[2].minBees) or not P.hasOwned(stats,"Honey Dipper","Collector") then return end
     local eggs=stats.Eggs
     local function goal(g,key,fruit,label,lock)
         if count<g.minBees or P.hasOwned(stats,g.name,g.slot) then return nil end
@@ -3081,7 +3087,7 @@ function P.eliteGoals(stats,count)
             need=g.mats.RoyalJelly+missing*recipe.RoyalJelly,
             berries=g.mats[fruit]+missing*recipe[fruit]}
     end
-    local lock=count>=35 and not P.hasOwned(stats,"Diamond Mask","Hat") and P.DIAMOND_LOCK.BlueExtract or 0
+    local lock=count>=36 and P.bubbleDone(stats) and not P.hasOwned(stats,"Diamond Mask","Hat") and P.DIAMOND_LOCK.BlueExtract or 0
     return goal(P.GUARDS[1],"BlueExtract","Blueberry","Blue",lock),
         goal(P.GUARDS[2],"RedExtract","Strawberry","Red",0)
 end
@@ -3118,7 +3124,7 @@ function P.guardProgress(stats,info,stock,planned)
     local goal=blue or red
     if not goal then
         P.ST.guardText=not P.CFG.AUTO_GUARDS and "Guard | Off"
-            or (info.filledBees<20 and "Elite Blue | 20 bees" or
+            or (info.filledBees<P.GUARDS[1].minBees and not P.hasOwned(stats,"Elite Blue Guard","LeftGuard") and "Elite Blue | 23 bees" or
             (not P.hasOwned(stats,"Honey Dipper","Collector") and "Guard | Need Honey Dipper"
             or (info.filledBees<22 and "Elite Red | 22 bees" or "Elite tiers owned or better")))
         return 0
@@ -3147,49 +3153,6 @@ function P.guardProgress(stats,info,stock,planned)
     if goal.locked then return 0 end
     if not P.CFG.AUTO_BLENDER then return goal.missing==0 and need or 0 end
     return need
-end
-
-function P.getBlenderReserve(stats, bPhase, ing, recipeKey, dLock, elite)
-    -- All phases, including Elite orders. Batch size and HUD share this rule.
-    if ing=="RoyalJelly" or ing=="Blueberry" then return 0 end
-    if elite and elite.key==recipeKey and not elite.locked and elite.missing>0
-        and ing==elite.fruit then return elite.held end
-    local hasCobalt = ing == "Glitter" and recipeKey == "StarJelly" and P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
-    local hasCoco = ing == "Coconut" and P.hasOwned(stats, "Coconut Clogs", "Boots")
-        and P.hasOwned(stats, "Coconut Canister", "Container")
-    local res = 0
-    if ing == "Strawberry" or ing == "SunflowerSeed" or ing == "Pineapple" then res = 100
-    elseif ing == "Coconut" then res = hasCoco and 25 or 160
-    elseif ing == "MagicBean" then res = 15
-    elseif ing == "Gumdrops" then res = 100
-    elseif ing == "Neonberry" or ing == "SoftWax" then res = (bPhase >= 4) and 0 or 10
-    elseif ing == "Glitter" and recipeKey == "StarJelly" then res = hasCobalt and 50 or 75 end
-
-    if bPhase==1 and (P.ST.lastFilledBees or 0)>=25 and P.hasOwned(stats,"Honey Dipper","Collector") then
-        if (ing=="Pineapple" or ing=="SunflowerSeed") and not P.hasOwned(stats,"Mondo Belt Bag","Belt") then
-            res=math.max(res,150)
-        elseif ing=="Oil" and recipeKey=="SoftWax" and not P.hasOwned(stats,"Beekeeper's Boots","Boots") then
-            res=5
-        elseif ing=="Enzymes" and recipeKey=="SoftWax" and not P.hasOwned(stats,"Beekeeper's Mask","Hat") then
-            res=5
-        end
-    end
-    if bPhase==1 and ing=="MoonCharm" then
-        local keep=0
-        if P.CFG.AUTO_PROPELLER_HAT and not P.hasOwned(stats,"Propeller Hat","Hat") then keep=5 end
-        if P.CFG.AUTO_GUARDS and not P.hasOwned(stats,"Elite Blue Guard","LeftGuard") then keep=keep+15 end
-        if not P.hasOwned(stats,"Porcelain Port-O-Hive","Container") then keep=keep+10 end
-        res=math.max(res,keep)
-    end
-    if P.PETAL.mats[ing] and P.beltPending(stats,P.ST.lastFilledBees) then
-        res=math.max(res,P.PETAL.mats[ing])
-    end
-    if dLock and P.DIAMOND_LOCK[ing] then
-        res = (recipeKey == "StarJelly" and ing == "Glitter")
-            and math.max(res, P.DIAMOND_LOCK.Glitter + (hasCobalt and 50 or 75))
-            or math.max(res, P.DIAMOND_LOCK[ing])
-    end
-    return res
 end
 
 -- One scheduler and one outstanding transaction. A successful pcall is not a receipt.
@@ -3382,244 +3345,56 @@ function P.blendService(blenderEvent,statsEvent,stats,itemEvent,honey,reservedHo
     return P.blendVerify(blenderEvent,statsEvent,"StopOrder")
 end
 
--- Phase 1 only. Keep the Elite exception separate from normal crafting.
-function P.mountainQueue(stats,queue,blue,red,dLock)
-    local count=P.ST.lastFilledBees or 0
-    if count<25 or not P.hasOwned(stats,"Honey Dipper","Collector")
-        or P.beltPending(stats,count) then return end
-    local boots=not P.hasOwned(stats,"Beekeeper's Boots","Boots")
-    local mask=not P.hasOwned(stats,"Beekeeper's Mask","Hat")
-    local wax=(P.hasOwned(stats,"Mondo Belt Bag","Belt") and 0 or 1)
-    local port=not P.hasOwned(stats,"Porcelain Port-O-Hive","Container")
-    local bluePort=not P.hasOwned(stats,"Blue Port-O-Hive","Container")
-    local blueWax=bluePort and 2 or 0
-    local waxGoal=blueWax+wax+(port and 3 or 0)
-    local eggs=stats.Eggs
-    local extra=math.min(math.max(0,waxGoal-P.getItemCount(eggs,"SoftWax")),
-        math.floor(P.getItemCount(eggs,"Honeysuckle")/5))
-    local goals={}
-    local function add(key,target)
-        if target<=0 then return end
-        local lock=dLock and P.DIAMOND_LOCK[key] or 0
-        goals[#goals+1]={key=key,target=target+lock}
-    end
-    if bluePort then add("BlueExtract",blue and 5 or 2) end
-    add("SoftWax",blueWax+wax)
-    local urgent=math.min(extra,math.max(0,blueWax+wax-P.getItemCount(eggs,"SoftWax")))
-    if urgent>0 then
-        add("Oil",(boots and 5 or 0)+urgent)
-        add("Enzymes",(mask and 5 or 0)+urgent)
-    end
-    if boots then
-        add("Oil",5)
-        add("BlueExtract",(blue and 6 or 3)+(bluePort and 2 or 0))
-        add("RedExtract",red and 6 or 3)
-    end
-    if mask then
-        add("Enzymes",5)
-        add("Glue",3)
-        add("Glitter",1)
-    end
-    if extra>0 then
-        add("Oil",(boots and 5 or 0)+extra)
-        add("Enzymes",(mask and 5 or 0)+extra)
-        add("SoftWax",waxGoal)
-    end
-    if port then add("Glitter",(mask and 1 or 0)+3) end
-    if dLock then
-        for _,v in ipairs(goals) do queue[#queue+1]=v end
-    else
-        for i=#goals,1,-1 do table.insert(queue,1,goals[i]) end
-    end
-end
+-- Parents precede ingredients. Shared requirements accumulate before stock
+-- is deducted once. Only a shortage propagates to the next recipe level.
+P.BLEND_ORDER={"SwirledWax","SuperSmoothie","HardWax","PurplePotion","TropicalDrink",
+    "SoftWax","StarJelly","Oil","Enzymes","RedExtract","BlueExtract","Glue","Glitter"}
 
--- Shared read-only planner for hive protection, the live preflight and order placement.
 function P.blendPlan(stats,canBuy)
-    local reserveRJ=0
-    local chosen,amount,missing
-    local shortage
-    local eggs = stats.Eggs or {}
-    local bPhase = P.getBlenderPhase(stats, eggs)
-    local hasDiamond = P.hasOwned(stats, "Diamond Mask", "Hat")
-    local hasCobalt  = P.hasOwned(stats, "Cobalt Guard", "LeftGuard")
-    local hasCrimson = P.hasOwned(stats, "Crimson Guard", "RightGuard")
-    local hasClog    = P.hasOwned(stats, "Coconut Clogs", "Boots")
-    local hasCan     = P.hasOwned(stats, "Coconut Canister", "Container")
-    local dAdd       = hasDiamond and 0 or 1
-    local dLock      = (bPhase >= 2 or (P.ST.lastFilledBees or 0) >= 35) and (not hasDiamond)
-
-    local queue
-    if (P.ST.lastFilledBees or 0)<25 then
-        -- Elite extracts are prepended below. Keep the Blue HQ goal after Elite ownership.
-        queue={}
-        local port=P.BLUE[2]
-        if (P.ST.lastFilledBees or 0)>=port.minBees and P.hasOwned(stats,"Honey Dipper","Collector")
-            and not P.hasOwned(stats,port.name,port.slot) then
-            queue[1]={key="BlueExtract",target=port.mats.BlueExtract}
-        end
-    elseif bPhase == 1 then
-        queue = P.bubbleDone(stats)
-            and { { key = "Oil", target = 150 }, { key = "Glitter", target = 100 }, { key = "BlueExtract", target = 250 } }
-            or  { { key = "Oil", target = 25 },  { key = "Glitter", target = 15 } }
-        if not P.bubbleDone(stats) then
-            queue[#queue+1]={key="BlueExtract",target=50}
-        end
-    elseif bPhase == 2 then
-        local needCobalt=hasDiamond and not hasCobalt
-        local wantPetalMats = P.beltPending(stats,P.ST.lastFilledBees) or
-            (not P.hasOwned(stats, "Petal Belt", "Belt")
-            and not (P.CFG.FAST_TRACK_COCO and P.getItemCount(eggs, "SpiritPetal") < 1))
-        if wantPetalMats then
-            local glReserve = (hasCobalt and 50 or 75) + (dAdd * 100)
-            local sjMissing = math.max(0, 25 - P.getItemCount(eggs, "StarJelly"))
-            -- Next-batch Glitter headroom above reserve so Star Jelly (3 Glitter each) never stalls at reserve floor!
-            local glHeadroom = math.min(sjMissing * 3, P.CFG.BLENDER_HEAVY_BATCH * 3)
-            queue = {
-                { key = "Glitter", target = glReserve + glHeadroom },
-                { key = "BlueExtract", target = (needCobalt and 100 or 0) + (dAdd * 250) },
-                { key = "Enzymes", target = needCobalt and 50 or 0 },
-                { key = "Glue", target = 100 },
-                { key = "StarJelly", target = 25, needGlitter = glReserve },
-            }
-        else
-            -- FAST_TRACK_COCO with SpiritPetal == 0: craft strictly Cobalt Guard mats without burning RJ/Glitter on Star Jelly!
-            queue = {
-                { key = "Glitter", target = (needCobalt and 25 or 0) + (dAdd * 100) },
-                { key = "BlueExtract", target = (needCobalt and 100 or 0) + (dAdd * 250) },
-                { key = "Enzymes", target = needCobalt and 50 or 0 },
-            }
-        end
-    elseif bPhase == 3 then
-        local needCrimson=hasDiamond and hasCobalt and not hasCrimson
-        local tdGoal = (hasClog and 0 or 50) + (hasCan and 0 or 150)
-        local tdMissing = math.max(0, tdGoal - P.getItemCount(eggs, "TropicalDrink"))
-        -- Next-batch Enzymes & Oil headroom for Tropical Drink (2 Enzymes + 2 Oil each) while preserving all reserves!
-        local tdSubHeadroom = math.min(tdMissing * 2, P.CFG.BLENDER_FAST_BATCH * 2)
-        queue = {
-            { key = "TropicalDrink", target = tdGoal },
-            { key = "Enzymes",       target = tdSubHeadroom },
-            { key = "Oil",           target = (needCrimson and 50 or 0) + (hasClog and 0 or 100) + (dAdd * 150) + tdSubHeadroom },
-            { key = "Glue",          target = hasClog and 0 or 100 },
-            { key = "BlueExtract",   target = (hasCan and 0 or 150) + (dAdd * 250) },
-            { key = "RedExtract",    target = (needCrimson and 100 or 0) + (hasCan and 0 or 150) },
-            { key = "Glitter",       target = (needCrimson and 25 or 0) + (dAdd * 100) },
-        }
-    else
-        local mSw = math.max(0, 75 - P.getItemCount(eggs, "SwirledWax"))
-        local mSm = math.max(0, 50 - P.getItemCount(eggs, "SuperSmoothie"))
-        queue = {
-            { key = "BlueExtract", target = 1500 + (dAdd * 250) },
-            { key = "TropicalDrink", target = 150 },
-            { key = "PurplePotion", target = (mSw * 6) + (mSm * 3) },
-            { key = "HardWax", target = mSw * 3 },
-            { key = "SwirledWax", target = 75 },
-            { key = "SuperSmoothie", target = 50 },
-        }
+    local step=P.ST.blendTarget
+    local n=P.ST.lastFilledBees or 0
+    if not step or not step.mats or n<step.minBees or P.isBackedOff(step.name)
+        or P.hasOwned(stats,step.name,step.slot) or type(stats.Eggs)~="table" then
+        return nil,0,"No active craft",nil,0,0
     end
-
-    local blue,red
-    if not P.beltPending(stats,P.ST.lastFilledBees) then
-        blue,red=P.eliteGoals(stats,P.ST.lastFilledBees)
-    end
-    if bPhase==1 then P.mountainQueue(stats,queue,blue,red,dLock) end
-    local function addElite(g,first)
-        if not g or g.locked or g.missing<=0 then return end
-        local order={key=g.key,target=P.getItemCount(eggs,g.key)+g.missing,elite=g}
-        if first then table.insert(queue,1,order) else queue[#queue+1]=order end
-    end
-    if bPhase==1 and not dLock then
-        addElite(red,true)
-        addElite(blue,true)
-    else
-        addElite(blue,false)
-        addElite(red,false)
-    end
-
-    if bPhase==4 then
-        -- Subtract existing Hard Wax before budgeting its Soft Wax ingredients.
-        local sw=math.max(0,75-P.getItemCount(eggs,"SwirledWax"))
-        local hard=math.max(0,sw*P.RECIPES.SwirledWax.mats.HardWax-P.getItemCount(eggs,"HardWax"))
-        local soft=sw*P.RECIPES.SwirledWax.mats.SoftWax+hard*P.RECIPES.HardWax.mats.SoftWax
-        if soft>P.getItemCount(eggs,"SoftWax") and P.getItemCount(eggs,"Honeysuckle")>=P.RECIPES.SoftWax.mats.Honeysuckle then
-            queue[#queue+1]={key="SoftWax",target=soft}
-        end
-    end
-
-    -- Prefer a funded order only while it still qualifies under the current ladder.
-    local funded=P.ST.blendRJKey
-    if funded and not P.ST.rjReceipt and P.getItemCount(eggs,"RoyalJelly")>=P.RECIPES[funded].mats.RoyalJelly then
-        for i,item in ipairs(queue) do
-            if item.key==funded and item.target>P.getItemCount(eggs,funded) then
-                if i>1 then table.insert(queue,1,table.remove(queue,i)) end
-                break
+    local eggs=step.isDiamondMask and P.maskInventory(stats.Eggs) or stats.Eggs
+    local wanted={}
+    for k,v in pairs(step.mats) do wanted[k]=v end
+    local paid,missing,msg,hold=nil,nil,nil,0
+    for _,key in ipairs(P.BLEND_ORDER) do
+        local deficit=(wanted[key] or 0)>0 and wanted[key]-P.getItemCount(eggs,key) or 0
+        if deficit>0 then
+            local rec=P.RECIPES[key]
+            local qty=math.min(deficit,rec.heavy and P.CFG.BLENDER_HEAVY_BATCH or P.CFG.BLENDER_FAST_BATCH)
+            local rj=rec.mats.RoyalJelly or 0
+            local haveRJ=0
+            for ing,cost in pairs(rec.mats) do
+                if P.RECIPES[ing] then wanted[ing]=(wanted[ing] or 0)+cost*deficit end
+                local avail=math.max(0,P.getItemCount(stats.Eggs,ing)-(step.mats[ing] or 0))
+                if ing=="RoyalJelly" then haveRJ=avail
+                else qty=math.min(qty,math.floor(avail/cost)) end
             end
-        end
-    end
-    local function placeBatch(rKey, deficit, elite)
-        if elite then deficit=math.min(deficit,elite.missing) end
-        if deficit <= 0 then return false end
-        local rec = P.RECIPES[rKey]
-        if not rec then return false end
-        local canMake,others,availRJ=math.huge,true,0
-        for ing, cost in pairs(rec.mats) do
-            local avail = math.max(0, P.getItemCount(eggs, ing) - P.getBlenderReserve(stats, bPhase, ing, rKey, dLock, elite))
-            if ing=="RoyalJelly" then availRJ=avail elseif avail<cost then others=false end
-            canMake = math.min(canMake, math.floor(avail / cost))
-        end
-        local cap = rec.heavy and P.CFG.BLENDER_HEAVY_BATCH or P.CFG.BLENDER_FAST_BATCH
-        local qty = math.min(deficit, (canMake == math.huge) and 0 or canMake, cap)
-        local rj=rec.mats.RoyalJelly
-        if others and rj and reserveRJ==0 and not P.isBackedOff("Blend:"..rKey) then reserveRJ=rj end
-        if P.isBackedOff("Blend:"..rKey) then return false end
-        if qty <= 0 then
-            if others and rj and availRJ<rj then
-                local need=math.ceil(rj-availRJ)
-                local msg=rKey.." needs RoyalJelly +"..need
-                if canBuy and need>=1 and need<=50 then
-                    chosen,amount,missing,shortage=rKey,0,need,msg
-                    return true
+            if qty>0 and not P.isBackedOff("Blend:"..key) then
+                if rj==0 or haveRJ>=rj then
+                    if rj>0 then qty=math.min(qty,math.floor(haveRJ/rj)) end
+                    return key,qty,nil,nil,math.max(hold,rj)+(step.mats.RoyalJelly or 0),step.phase or 1
                 end
-                shortage=shortage or msg
-            end
-            if not shortage then
-                for ing,cost in pairs(rec.mats) do
-                    local left=P.getItemCount(eggs,ing)-P.getBlenderReserve(stats,bPhase,ing,rKey,dLock,elite)
-                    if ing~="RoyalJelly" and left<cost then
-                        local held=P.getItemCount(eggs,ing)-left
-                        shortage=rKey.." needs "..ing.." +"..math.ceil(cost-left)
-                            ..(held>0 and (" (keep "..held..")") or "")
-                        break
-                    end
+                if hold==0 then hold=rj end
+                local gap=rj-haveRJ
+                if not paid and gap<=50 and canBuy and P.paidJellyStage(n) then
+                    paid,missing=key,gap
                 end
-            end
-            return false
-        end
-
-        chosen,amount=rKey,qty
-        return true
-    end
-
-    for _, item in ipairs(queue) do
-        local deficit = (item.target or 0) - P.getItemCount(eggs, item.key)
-        if deficit > 0 and ((not item.needGlitter) or P.getItemCount(eggs, "Glitter") >= item.needGlitter) then
-            if placeBatch(item.key, deficit, item.elite) then return chosen,amount,shortage,missing,reserveRJ,bPhase end
-            if bPhase == 4 and P.RECIPES[item.key] then
-                for _, sub in ipairs({ "Oil", "Enzymes", "RedExtract", "Glue", "Glitter", "TropicalDrink", "StarJelly" }) do
-                    local per = P.RECIPES[item.key].mats[sub]
-                    if per and per > 0 then
-                        local subNeed = (deficit * per) - P.getItemCount(eggs, sub)
-                        if subNeed > 0 and placeBatch(sub, subNeed) then return chosen,amount,shortage,missing,reserveRJ,bPhase end
-                    end
-                end
+                msg=msg or (key.." needs RJ +"..gap)
             end
         end
     end
-    return nil,0,shortage,nil,reserveRJ,bPhase
+    if paid then msg=paid.." needs RJ +"..missing end
+    return paid,0,step.name.." | "..(msg or "Waiting for mats"),missing,hold+(step.mats.RoyalJelly or 0),step.phase or 1
 end
 
 function P.blendRollFloor(stats)
     local st=P.ST
-    if not P.CFG.AUTO_BLENDER then return 0 end
+    if not P.CFG.AUTO_BLENDER or not st.blendTarget then return 0 end
     if P.readBlendRJ(stats.Eggs)==nil then return math.huge end
     local held=st.blendRJKey and P.RECIPES[st.blendRJKey]
     local floor=held and held.mats.RoyalJelly or 0
@@ -3643,7 +3418,7 @@ function P.runBlender(blenderEvent, statsEvent, stats, itemEvent, honey, reserve
         return false
     end
     if st.rjReceipt and P.checkBlendRJ(stats) then return true end
-    local canBuy=P.CFG.AUTO_BUY_BLENDER_RJ and honeyLocked==false and itemEvent and itemEvent.Parent
+    local canBuy=P.paidJellyStage(st.lastFilledBees) and P.CFG.AUTO_BUY_BLENDER_RJ and honeyLocked==false and itemEvent and itemEvent.Parent
         and type(honey)=="number" and type(reservedHoney)=="number" and reservedHoney>=0
     local rKey,qty,shortage,need,_,bPhase=P.blendPlan(stats,canBuy)
     if st.rjReceipt and st.rjReceipt.partial then
@@ -3668,6 +3443,9 @@ function P.runBlender(blenderEvent, statsEvent, stats, itemEvent, honey, reserve
     if not rKey then
         if st.rjReceipt and (st.rjReceipt.debit or (not st.rjReceipt.rejected and not st.rjReceipt.unchanged)) then
             shortage="RJ | Verify inventory"
+        end
+        if not shortage and not P.paidJellyStage(st.lastFilledBees) then
+            shortage=st.lastFilledBees<32 and "Save Honey | 32 bees" or "Save Honey | Dipper"
         end
         P.blendStatus(shortage or ((st.lastFilledBees or 0)<25 and "Waiting for 25 bees") or ("P"..bPhase.." | No eligible order"))
         return false
@@ -3928,7 +3706,7 @@ task.spawn(function()
     end
 
     -- Wait passively until Hive is claimed
-    local bootStats = nil
+    local bootStats, bootHive
     while env.BSS_CUSTOM_PROG_GEN == MY_GEN do
         local bound, available = pcall(bindEvents)
         if not bound or not available then
@@ -3937,7 +3715,7 @@ task.spawn(function()
             local ok0, st0 = pcall(function() return P.callRemote(statsEvent) end)
             local okHive, claimed = pcall(P.analyzeHive,ok0 and st0 or nil)
             if okHive and claimed and P.ready() and ok0 and type(st0) == "table" then
-                bootStats = (ok0 and type(st0) == "table") and st0 or nil
+                bootStats,bootHive = st0,claimed
                 break
             end
             P.setHUD("Waiting for Hive...", true)
@@ -3946,12 +3724,16 @@ task.spawn(function()
     end
 
     if not promoEvent and bootStats and P.CFG.AUTO_REDEEM_HONEY_CODES then
+        bootHive=nil -- Recheck after a yielding lookup.
         promoEvent = P.child(events,"PromoCodeEvent",5)
     end
     -- One-time starter Honey codes ONLY on fresh <15B bots
     if P.CFG.AUTO_REDEEM_HONEY_CODES and promoEvent and bootStats then
-        local valid, bh = pcall(P.analyzeHive,bootStats)
-        if not valid then bh = nil end
+        local bh=bootHive
+        if not bh then
+            local valid, freshHive=pcall(P.analyzeHive,bootStats)
+            if valid then bh=freshHive end
+        end
         if bh and bh.filledBees < 15 then
             task.wait(1.5)
             pcall(P.redeemStarterHoneyCodes, promoEvent, statsEvent, bootStats)
@@ -3960,6 +3742,7 @@ task.spawn(function()
         end
     end
 
+    bootStats,bootHive=nil,nil
     while env.BSS_CUSTOM_PROG_GEN == MY_GEN do
         if BUS.isReconnecting or BUS.atlasReady ~= true then
             if env.BSS_CUSTOM_PROG_GEN == MY_GEN then BUS.hiveBurstActive = false end
@@ -4012,6 +3795,10 @@ task.spawn(function()
                 local honeyLocked = (honeyLockStep ~= nil) or P.beltPending(stats,filledBees)
                 local slotCap     = P.getSlotBracketCap(stats)
                 hiveInfo.slotCap=slotCap
+                local target=hiveInfo.blendTarget
+                if hiveInfo.guardCountIncomplete or buyStep or (honeyLockStep and honeyLockStep~=P.PETAL) then target=nil end
+                if target~=P.ST.blendTarget and not P.ST.rjReceipt then P.ST.blendRJKey=nil end
+                P.ST.blendTarget=target
 
                 local vicNeeds12 = (filledBees >= 35) and hiveInfo.hasVicious
                     and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown and (hiveInfo.viciousLevel < 12)
@@ -4028,14 +3815,23 @@ task.spawn(function()
                 local ownedRJ     = P.getItemCount(eggs, "RoyalJelly")
                 local ownedTreats = P.getItemCount(eggs, "Treat")
 
-                -- Periodic 21-day cache hygiene (prune expired skip/gifted entries every 10 min)
+                -- Prune skip lists every 10 minutes and expired gifted cells once a minute.
                 local nowPrune = os.clock()
                 if (nowPrune - (P.ST.lastPruneAt or 0)) >= 600 then
                     P.ST.lastPruneAt = nowPrune
                     for k, exp in pairs(P.ST.invalidEmptyCells) do if exp <= nowPrune then P.ST.invalidEmptyCells[k] = nil end end
                     for k, exp in pairs(P.ST.rjSkipCells) do if exp <= nowPrune then P.ST.rjSkipCells[k] = nil end end
+                end
+                if nowPrune - (P.ST.lastGiftedPruneAt or 0) >= 60 then
+                    P.ST.lastGiftedPruneAt = nowPrune
                     local gcCnt = 0
-                    for _ in pairs(P.ST.giftedCache) do gcCnt = gcCnt + 1 end
+                    for k, entry in pairs(P.ST.giftedCache) do
+                        if nowPrune - (entry.at or 0) >= 60 then
+                            P.ST.giftedCache[k] = nil
+                        else
+                            gcCnt = gcCnt + 1
+                        end
+                    end
                     if gcCnt > 80 then P.ST.giftedCache = {} end
                 end
 
@@ -4072,7 +3868,7 @@ task.spawn(function()
                     hiveInfo.blendNeed=P.blendRollFloor(stats)
                     hiveInfo.guardNeed=math.max(hiveInfo.guardNeed,hiveInfo.blendNeed)
                 end
-                local wantRJ = (not pendingEventEgg or canPlaceEventEgg) and P.canRollBasic(filledBees, ownedRJ, hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > 0
+                local wantRJ = not hiveInfo.guardCountIncomplete and (not pendingEventEgg or canPlaceEventEgg) and P.canRollBasic(filledBees, ownedRJ, hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > 0
                 local wantFeed     = P.CFG.AUTO_TREATS and (not honeyLocked) and (ownedTreats >= P.CFG.TREAT_BATCH_MIN)
                     and (vicNeeds12 or P.baselineGoal(hiveInfo) ~= nil or (hiveInfo.hasVicious and hiveInfo.viciousCell and hiveInfo.viciousCell.levelKnown
                         and hiveInfo.viciousLevel >= 12 and filledBees >= slotCap and hiveInfo.lowestCell
@@ -4107,6 +3903,8 @@ task.spawn(function()
                     end
                 end
 
+                -- Keep only the lookup index until the next remote boundary.
+                P.ST.itemPass={stats=stats,itemIndex=P.ST.gearPlan.itemIndex}
                 P.ST.gearPlan = nil
                 local bCnt,_,bName=P.blendRead(stats)
                 local bTag = (bCnt and bCnt>0) and (" | B:"..bCnt.."x"..bName:sub(1,5)) or ""
@@ -4253,7 +4051,7 @@ task.spawn(function()
                         local remEggs = curGold + curSilver + curBasic
                         P.ST.pendingHiveWork = (pendingEventCount > evDone)
                             or (remEggs > 0 and curBees < slotCap and curBees < hiveInfo.totalSlots)
-                            or (P.canRollBasic(curBees,curRJ,hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > rjDone)
+                            or (not hiveInfo.guardCountIncomplete and P.canRollBasic(curBees,curRJ,hiveInfo.guardNeed) and #hiveInfo.ungiftedBasicCells > rjDone)
                             or wantFeed
                         return
                     end
@@ -4393,21 +4191,6 @@ task.spawn(function()
                 end
 
                 if not P.ready() or P.ST.actionSeq~=planSeq then return end
-                -- PRIORITY 5B: True Surplus-Only Royal Jelly Buyer (strictly above reservedHoney AND next Hive Slot cost!)
-                if P.CFG.AUTO_BUY_SURPLUS_RJ and not honeyLocked and filledBees >= 25 and ownedRJ < P.CFG.RJ_TARGET_STOCK then
-                    local slotReserve = (hiveInfo.totalSlots < slotCap) and P.getSlotCost(hiveInfo.totalSlots + 1) or 0
-                    local availRJ = math.max(0, honey - reservedHoney - (slotReserve or 0))
-                    if slotReserve and (hiveInfo.totalSlots >= slotCap or slotReserve > 0) and availRJ >= 10000000 then
-                        local needRJ = P.CFG.RJ_TARGET_STOCK - ownedRJ
-                        local affRJ = math.floor(availRJ / 1000000)
-                        local buyRJ = math.min(needRJ, affRJ, 50)
-                        if buyRJ >= 10 and P.buySurplusRJRemote(itemEvent, statsEvent, buyRJ, ownedRJ, reservedHoney + slotReserve) then
-                            return
-                        end
-                    end
-                end
-
-                if not P.ready() or P.ST.actionSeq~=planSeq then return end
                 -- PRIORITY 6: Phase-Gated Auto-Blender
                 if P.runBlender(blenderEvent,statsEvent,stats,itemEvent,honey,blendKeep,honeyLocked) then return end
 
@@ -4426,7 +4209,7 @@ task.spawn(function()
             end)
 
             if env.BSS_CUSTOM_PROG_GEN == MY_GEN then BUS.hiveBurstActive = false end
-            P.ST.gearPlan = nil
+            P.ST.gearPlan,P.ST.itemPass = nil,nil
             if not okLoop or not P.ST.gearDue then P.ST.quickCount = 0 end
             if not okLoop and errLoop then
                 P.setHUD("Err: " .. tostring(errLoop):sub(1, 26), true)
