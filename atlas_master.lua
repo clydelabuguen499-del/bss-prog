@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.10 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.16 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -9,6 +9,10 @@ M.CFG = {
     ATLAS_URL            = "https://github.com/chris12089/atlasbss/releases/latest/download/script.lua",
     CACHE_FILE           = "atlas_cache_v6.lua",
     EARLY_2D             = true,   -- Start before client sync. Manual 3D remains available.
+    COSMETICS_2D         = true, -- Scoped reference cleanup; see COS counts.
+    EARLY_PARTICLES      = true, -- First ready pass independent of RAM.
+    EARLY_TEXTURES       = true,   -- No RAM threshold for 2D avatar textures.
+    TRIM_BEE_FACES       = true,   -- Exact Face decals under Bees only.
     TRIM_ACCESSORY_TEXTURES = true, -- Other players only, 2D only.
     RAM_TRIM_MB          = 1000,   -- Soft target only, never a restart threshold.
     BOOT_FPS             = 60,
@@ -50,7 +54,6 @@ M.CFG = {
     FLUSH_BASE_SEC       = 10800,   -- 3 hours (+ per-UID stagger)
     -- Silent-Atlas-Freeze Watchdog, Static Map Strip, Discord Webhook & 21-Day Bench Log
     FREEZE_REJOIN_SEC    = 1080,    -- 18 min zero-activity rejoin (catches silent Atlas freezes)
-    STATIC_MAP_STRIP     = true,    -- One-time frame-sliced SmoothPlastic/Performance map pass
     DISCORD_WEBHOOK      = "<REDACTED_WEBHOOK_URL>",
     DISCORD_DIGEST_ENABLED = true,  -- Send staggered 6h fleet progress digest with CSV log
     WEBHOOK_COOLDOWN_SEC = 180,     -- Per-alert cooldown (Milestones & Digests bypass)
@@ -257,6 +260,7 @@ function M.U.syncCap(force)
     local st, cfg = M.ST, M.CFG
     local boost = BUS.isReconnecting or not BUS.atlasReady or st.deadAt or st.resetAt
     local fps = boost and cfg.BOOT_FPS or (st.isNudging and cfg.NUDGE_FPS or cfg.STEADY_FPS)
+    if BUS.isReconnecting then fps = cfg.STEADY_FPS end
     fps = math.max(15, math.floor(fps))
     if not force and st.currentFps == fps then return end
     local ok, result = false, nil
@@ -274,8 +278,13 @@ function M.U.set3D(enabled)
         M.DAILY.frames,M.DAILY.was3D,M.DAILY.fps=0,false,nil
     end
     M.ST.render3D = enabled
+    if not enabled then
+        M.ST.previewAt,M.ST.renderRetryAt,M.ST.renderPaused,M.ST.renderFails=nil,nil,false,0
+    end
     if enabled then
         M.ST.trimPass=nil
+        if M.COS then pcall(M.COS.restore,true) end
+        if M.VFX and M.VFX.restoreFaces then pcall(M.VFX.restoreFaces,nil) end
         if M.VFX and M.VFX.restoreTextures then pcall(M.VFX.restoreTextures,true) end
     end
     if M.DAILY and M.DAILY.syncFrames then pcall(M.DAILY.syncFrames) end
@@ -574,12 +583,12 @@ function M.VFX.stripObject(inst,hideParts)
     local kind=M.VFX.kind(inst)
     if not kind or M.VFX.isProtected(inst) then return end
     if kind==1 then
+        if not hideParts and (inst.ClassName=="BillboardGui" or inst.ClassName=="Highlight") then return end
         if inst.Enabled then inst.Enabled=false end
     elseif kind==2 then
         if inst.Visible then inst.Visible=false end
     elseif kind==3 then
-        if inst.Volume~=0 then inst.Volume=0 end
-        if inst.Playing then inst.Playing=false end
+        return -- master volume already muted; do not stop game playback
     elseif kind==4 then
         if hideParts and inst.Transparency~=1 then inst.Transparency=1 end
     elseif kind==5 then
@@ -595,8 +604,7 @@ function M.VFX.apply(obj,hook)
         if M.ST.hooks[hook.key]~=hook or not hook.root.Parent
             or not obj:IsDescendantOf(hook.root) then return end
     end
-    local cam=workspace.CurrentCamera
-    M.VFX.stripObject(obj,not (cam and obj:IsDescendantOf(cam)))
+    M.VFX.stripObject(obj,type(hook)=="table" and hook.key=="Particles")
 end
 
 function M.VFX.drainQueue(budget)
@@ -660,7 +668,7 @@ end
 
 function M.VFX.bind(key,root)
     -- A yielded initial scan or camera change must not re-arm these in 2D.
-    if M.ST.render3D==false then
+    if M.ST.render3D==false or M.ST.renderPaused then
         if M.ST.hooks[key] then M.VFX.unbind(key) end
         return
     end
@@ -681,7 +689,7 @@ function M.VFX.bind(key,root)
     -- Initial discovery is frame-sliced and does not compete for queue slots.
     M.VFX.walk(root,function(obj)
         if hooks[key]==hook and not M.ST.queued[obj] then
-            M.VFX.stripObject(obj,key~="camera")
+            M.VFX.stripObject(obj,key=="Particles")
         end
     end,hook)
 end
@@ -698,7 +706,7 @@ function M.VFX.unhookPlayer(plr)
 end
 
 function M.VFX.hookOtherPlayer(plr)
-    if M.ST.waitForVisuals or M.ST.render3D==false or BUS.isReconnecting or not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
+    if M.ST.waitForVisuals or M.ST.renderPaused or M.ST.render3D==false or BUS.isReconnecting or not plr or plr == LP or not plr.Parent or M.VFX.playerHooks[plr] then return end
     local pair={}
     M.VFX.playerHooks[plr]=pair
     pair.added=M.U.connect(plr.CharacterAdded,function(char)
@@ -760,7 +768,7 @@ end
 function M.VFX.trimTick(now)
     local st=M.ST
     if st.render3D~=false or not BUS.atlasReady or BUS.isReconnecting
-        or (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB then
+        or (not M.CFG.EARLY_PARTICLES and (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB) then
         st.trimPass=nil
         return
     end
@@ -848,10 +856,10 @@ function M.VFX.restoreTextures(all)
     local keep=0
     for mesh,id in pairs(held) do
         local ok,retain=pcall(function()
-            if not mesh.Parent then return false end
-            local prop=mesh.ClassName=="MeshPart" and "TextureID" or "TextureId"
+            local prop=M.VFX.clothingProps[mesh.ClassName] or (mesh.ClassName=="MeshPart" and "TextureID" or "TextureId")
             if mesh[prop]~="" then return false end -- respect a newer game edit
-            local accessory=mesh:FindFirstAncestorOfClass("Accessory")
+            if all or not mesh.Parent then mesh[prop]=id return false end
+            local accessory=M.VFX.clothingProps[mesh.ClassName] and mesh or mesh:FindFirstAncestorOfClass("Accessory")
             local char=accessory and accessory.Parent
             local owner=char and M.S.Players:GetPlayerFromCharacter(char)
             if not all and owner and owner~=LP and char~=LP.Character
@@ -865,11 +873,12 @@ function M.VFX.restoreTextures(all)
     if keep==0 then st.accessoryIds=nil end
 end
 
+M.VFX.clothingProps={Shirt="ShirtTemplate",Pants="PantsTemplate",ShirtGraphic="Graphic"}
 function M.VFX.trimAccessories(now)
     local st=M.ST
     local enabled=M.CFG.TRIM_ACCESSORY_TEXTURES and st.render3D==false and BUS.atlasReady and not BUS.isReconnecting
     M.VFX.restoreTextures(not enabled)
-    if not enabled or (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB or now<(st.nextAccessory or 0)
+    if not enabled or (not M.CFG.EARLY_TEXTURES and (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB) or now<(st.nextAccessory or 0)
         or BUS.hiveBurstActive or BUS.isConverting or st.isNudging or now<(st.lightUntil or 0) then return end
     st.nextAccessory=now+25
     local players=M.S.Players
@@ -884,16 +893,20 @@ function M.VFX.trimAccessories(now)
             and players:GetPlayerFromCharacter(char)==plr then
             local changed=0
             for _,a in ipairs(char:GetChildren()) do
-                if a.ClassName=="Accessory" and a.Parent==char then
+                if (a.ClassName=="Accessory" or M.VFX.clothingProps[a.ClassName]) and a.Parent==char then
                     pcall(function()
-                        local handle=a:FindFirstChild("Handle")
-                        if not handle then return end
-                        local part=handle.ClassName=="MeshPart"
-                        local mesh=part and handle or handle:FindFirstChildOfClass("SpecialMesh")
+                        local mesh,prop=a,M.VFX.clothingProps[a.ClassName]
+                        if not prop then
+                            local handle=a:FindFirstChild("Handle")
+                            if not handle then return end
+                            local part=handle.ClassName=="MeshPart"
+                            mesh=part and handle or handle:FindFirstChildOfClass("SpecialMesh")
+                            prop=part and "TextureID" or "TextureId"
+                        end
                         if not mesh or M.VFX.isProtected(mesh) then return end
-                        local prop=part and "TextureID" or "TextureId"
                         local id=mesh[prop]
-                        if type(id)~="string" or #id>128 or not id:match("^rbxassetid://%d+$") then return end
+                        if type(id)~="string" or #id>128 or not (id:match("^rbxassetid://%d+$")
+                            or id:match("^https?://www%.roblox%.com/asset/%?id=%d+$")) then return end
                         mesh[prop]=""
                         if mesh[prop]=="" then
                             st.accessoryIds=st.accessoryIds or {}
@@ -910,8 +923,265 @@ function M.VFX.trimAccessories(now)
     end
 end
 
+-- Only temporary cosmetic references. Never traverse hive cells.
+function M.VFX.restoreFaces(root)
+    local st=M.ST
+    st.faceBatch=nil
+    local n=0
+    for d,id in pairs(st.faceIds or {}) do
+        local ok,keep=pcall(function()
+            if d.Texture~="" then return false end
+            if root and d:IsDescendantOf(root) and d.Name:lower()=="face" and not M.VFX.isProtected(d) then return true end
+            d.Texture=id
+            return false
+        end)
+        if ok and keep then n=n+1 else st.faceIds[d]=nil end
+    end
+    st.faceCount=n
+    if n==0 then st.faceIds=nil end
+    if not root then st.nextFaces=nil end
+end
+
+function M.VFX.faceTick(now)
+    local st=M.ST
+    if not M.CFG.TRIM_BEE_FACES or st.render3D~=false or BUS.isReconnecting or BUS.isConverting
+        or BUS.hiveBurstActive or st.isNudging or now<(st.lightUntil or 0) then return end
+    local batch=st.faceBatch
+    if not batch and now<(st.nextFaces or 0) then return end
+    local root=workspace:FindFirstChild("Bees")
+    if not root or root.Parent~=workspace or M.VFX.isProtected(root) then
+        st.faceBatch=nil
+        if st.faceIds then M.VFX.restoreFaces(nil) end
+        st.nextFaces=now+10
+        return
+    end
+    if not batch or batch.root~=root or now>=batch.deadline then
+        st.nextFaces=now+90+SLOT
+        M.VFX.restoreFaces(root)
+        local list=root:GetChildren()
+        if #list==0 or #list>512 then st.nextFaces=now+20 return end
+        batch={root=root,list=list,i=1,deadline=now+50}
+        st.faceBatch=batch
+    end
+    local stop=os.clock()+0.001
+    for _=1,20 do
+        local bee=batch.list[batch.i]
+        if not bee or st.faceCount>=320 then st.faceBatch=nil break end
+        batch.list[batch.i]=nil
+        batch.i=batch.i+1
+        if bee.Parent==root and (bee:IsA("Model") or bee:IsA("BasePart")) then
+            local d=bee:FindFirstChild("Face",true) or bee:FindFirstChild("face",true)
+            if d and d.ClassName=="Decal" and not M.VFX.isProtected(d) then
+                pcall(function()
+                    local id=d.Texture
+                    if type(id)~="string" or #id>128 or not (id:match("^rbxassetid://%d+$")
+                        or id:match("^https?://www%.roblox%.com/asset/%?id=%d+$")) then return end
+                    d.Texture=""
+                    if d.Texture=="" then
+                        st.faceIds=st.faceIds or {}
+                        st.faceIds[d]=id
+                        st.faceCount=st.faceCount+1
+                    end
+                end)
+            end
+        end
+        if os.clock()>=stop then break end
+    end
+end
+
+do
+-- Bounded cosmetic passes. No new workers or events. Only explicit graphics
+-- and idle ambience are eligible. Counts are references, never MB saved.
+M.COS={keys={"A","H","B","M","N","G","X"},
+    limits={A=16,H=90,B=140,M=70,N=32,G=20,X=40},
+    roots={A={"Music","Ambience","Ambient","BackgroundMusic","AmbienceSounds"},
+        H={"Honeycombs"},B={"Bees"},M={"Decorations","Buildings","Scenery","MapDecorations"},
+        N={"NPCs"},G={"Decorations","Buildings","Scenery","MapDecorations"}},
+    decor={decoration=true,ornament=true,decor=true,pattern=true,background=true,
+        wallpaper=true,trim=true,shadow=true,shine=true,border=true,sparkle=true},
+    banned={cells=true,celltype=true,gifted=true,owner=true,quests=true,quest=true,
+        dialogue=true,dialog=true,interaction=true,prompt=true,collectibles=true,
+        tokens=true,flowerzones=true,flowers=true,shops=true,toys=true,gates=true,
+        monsters=true,buttons=true,stats=true,indicators=true}}
+local C=M.COS
+function C.otherHive(h)
+    local ref=LP:FindFirstChild("Honeycomb")
+    local owner=h:FindFirstChild("Owner")
+    if not ref or not ref:IsA("ObjectValue") or not ref.Value or ref.Value==h
+        or not owner or not owner:IsA("ObjectValue") then return false end
+    local p=owner.Value
+    return p and p~=LP and p:IsA("Player") and p.Parent==M.S.Players and p.UserId~=LP.UserId
+end
+function C.safe(x,root,k)
+    if not x.Parent or not root.Parent then return false end
+    if k=="X" then
+        local char=root.Parent
+        if not char or not char.Parent then return false end
+        local p=M.S.Players:GetPlayerFromCharacter(char)
+        return char and char.Parent and char~=LP.Character and p and p~=LP
+            and root.ClassName=="Accessory" and x:IsDescendantOf(root) and not M.VFX.isProtected(x)
+    end
+    if root.Parent~=workspace and not (k=="A" and root.Parent==M.S.SoundService) then return false end
+    local allowed=false
+    for _,name in ipairs(C.roots[k]) do if root.Name==name then allowed=true break end end
+    if not allowed then return false end
+    local cur=x
+    for _=1,10 do
+        if not cur or cur==LP.Character or C.banned[cur.Name:lower()] or cur:IsA("GuiButton")
+            or cur.Name:lower():find("gifted",1,true) or cur.Name:lower():find("quest",1,true)
+            or cur.Name:lower():find("prompt",1,true) or cur.Name:lower():find("dialog",1,true)
+            or cur:IsA("LuaSourceContainer") or cur:IsA("ValueBase") then return false end
+        if cur==root then return k~="H" or x==root end
+        if cur.Parent==root and k=="H" then return C.otherHive(cur) end
+        cur=cur.Parent
+    end
+    return false
+end
+function C.property(x,k)
+    local cl,n=x.ClassName,x.Name:lower()
+    if k=="A" then
+        if cl=="Sound" and not x.Playing and not x.PlayOnRemove and (x.TimePosition or 0)==0
+            and (x.Looped or n=="music" or n=="ambience" or n=="ambient") then return "SoundId" end
+        return
+    end
+    if k=="X" then
+        if cl=="SpecialMesh" and x.Parent.Name=="Handle" and x.Parent.Parent.ClassName=="Accessory" then return "MeshId" end
+        return
+    end
+    if k=="G" then
+        if cl=="ImageLabel" and (C.decor[n] or n=="sparkleanimation" or n=="decorativesprite") and not x.Active and not x.Visible then return "Image" end
+        return
+    end
+    if k=="B" then
+        if n~="body" and n~="wings" and n~="wing" and n~="stripes" and n~="pattern"
+            and not (cl=="SpecialMesh" and x.Parent.Name:lower()=="body") then return end
+    elseif not C.decor[n] and not (k=="N" and (n=="hat" or n=="fur" or n=="scarf"))
+        and not (k=="M" and (n=="roof" or n=="wall" or n=="brick" or n=="wood")) then return end
+    if cl=="Decal" or cl=="Texture" then return "Texture" end
+    if k~="H" and cl=="MeshPart" then return "TextureID" end
+    if k~="H" and cl=="SpecialMesh" then return "TextureId" end
+end
+function C.apply(x,root,k)
+    local st=M.ST
+    if (x==root and k=="H") or st.cosHeld[x] or (st.cosCounts[k] or 0)>=C.limits[k] then return end
+    local prop=C.property(x,k)
+    if not prop then return end
+    local id=x[prop]
+    if type(id)~="string" or #id>128 or not (id:match("^rbxassetid://%d+$")
+        or id:match("^https?://www%.roblox%.com/asset/%?id=%d+$")) then return end
+    x[prop]=""
+    if x[prop]=="" then
+        st.cosHeld[x]={root=root,k=k,prop=prop,id=id}
+        st.cosCounts[k]=(st.cosCounts[k] or 0)+1
+    end
+end
+function C.restore(all,kind)
+    local st=M.ST
+    if all then st.cosPass=nil st.cosNext=nil end
+    if not st.cosHeld then return end
+    for x,r in pairs(st.cosHeld) do
+        if all or r.k==kind then
+            local ok,keep=pcall(function()
+                if x[r.prop]~="" then return false end
+                if not all and C.safe(x,r.root,r.k) and C.property(x,r.k)==r.prop then return true end
+                x[r.prop]=r.id
+                return false
+            end)
+            if not ok or not keep then
+                st.cosHeld[x]=nil
+                st.cosCounts[r.k]=math.max(0,(st.cosCounts[r.k] or 1)-1)
+            end
+        end
+    end
+end
+function C.begin(k,now)
+    local st=M.ST
+    st.cosHeld=st.cosHeld or {}
+    st.cosCounts=st.cosCounts or {}
+    C.restore(false,k)
+    local q={}
+    if k=="X" then
+        for _,p in ipairs(M.S.Players:GetPlayers()) do
+            local char=p.Character
+            if p~=LP and char and char~=LP.Character then
+                for _,a in ipairs(char:GetChildren()) do
+                    if a.ClassName=="Accessory" and #q<64 then
+                        local h=a:FindFirstChild("Handle")
+                        local mesh=h and h:FindFirstChildOfClass("SpecialMesh")
+                        if mesh then q[#q+1]={mesh,a} end
+                    end
+                end
+            end
+        end
+    else
+        for _,name in ipairs(C.roots[k]) do
+            local root=workspace:FindFirstChild(name)
+            if root then q[#q+1]={root,root} end
+            if k=="A" and M.S.SoundService then
+                local sound=M.S.SoundService:FindFirstChild(name)
+                if sound then q[#q+1]={sound,sound} end
+            end
+        end
+    end
+    return {q=q,k=k,left=480,untilAt=now+65}
+end
+function C.visit(pass,item)
+    local x,root,k=item[1],item[2],pass.k
+    if not C.safe(x,root,k) then return end
+    pcall(C.apply,x,root,k)
+    if k=="X" or not (x==root or x:IsA("Model") or x:IsA("Folder") or x:IsA("BasePart")
+        or (k=="G" and (x:IsA("LayerCollector") or x:IsA("Frame")))) then return end
+    local children=x:GetChildren()
+    local take=math.min(#children,pass.left-#pass.q,160-#pass.q)
+    if take<=0 then return end
+    local offset=((M.ST.cosRound or 0)*71)%#children
+    for i=1,take do
+        pass.q[#pass.q+1]={children[(offset+i-1)%#children+1],root}
+    end
+end
+function C.tick(now)
+    local st=M.ST
+    if not M.CFG.COSMETICS_2D or st.render3D~=false or BUS.isReconnecting then
+        if st.cosPass or (st.cosHeld and next(st.cosHeld)) then C.restore(true) end
+        return
+    end
+    -- Recheck eligibility even during idle intervals and ownership changes.
+    if st.cosHeld and next(st.cosHeld) and now>=(st.cosAudit or 0) then
+        st.cosAudit=now+1
+        st.cosAuditIndex=(st.cosAuditIndex or 0)%#C.keys+1
+        C.restore(false,C.keys[st.cosAuditIndex])
+    end
+    if st.cosPass and now>=st.cosPass.untilAt then st.cosPass=nil end
+    if BUS.hiveBurstActive or BUS.isConverting or st.isNudging or st.deadAt or st.resetAt
+        or now<(st.lightUntil or 0) or now<(st.cosNext or 0) then return end
+    if st.trimPass then return end
+    local pass=st.cosPass
+    if not pass then
+        local i=(st.cosIndex or 0)%#C.keys+1
+        st.cosIndex=i
+        st.cosNext=now+1
+        pass=C.begin(C.keys[i],now)
+        st.cosPass=pass
+    end
+    local stop=os.clock()+0.001
+    for _=1,24 do
+        if #pass.q==0 or pass.left<=0 or now>=pass.untilAt then
+            st.cosPass=nil
+            if st.cosIndex==#C.keys then
+                st.cosRound=((st.cosRound or 0)+1)%8192
+                st.cosNext=now+120+SLOT*3
+            end
+            break
+        end
+        pass.left=pass.left-1
+        pcall(C.visit,pass,table.remove(pass.q))
+        if os.clock()>=stop then break end
+    end
+end
+end
+
 function M.VFX.ensureFolderHooks()
-    if M.ST.render3D==false or BUS.isReconnecting then return end
+    if M.ST.renderPaused or M.ST.render3D==false or BUS.isReconnecting then return end
     local hooks=M.ST.hooks
     for plr,pair in pairs(M.VFX.playerHooks) do
         if not plr.Parent or not pair.added or not pair.added.Connected
@@ -989,38 +1259,12 @@ function M.VFX.initOnce()
         M.S.SoundService.AmbientReverb = Enum.ReverbType.NoReverb
         M.S.SoundService.RespectFilteringEnabled = true
     end)
-    for _, snd in ipairs(workspace:GetChildren()) do
-        if snd:IsA("Sound") then
-            pcall(function() snd.Volume = 0; snd:Stop() end)
-        end
-    end
     M.U.connect(M.S.Players.PlayerAdded, M.VFX.hookOtherPlayer)
     M.U.connect(M.S.Players.PlayerRemoving, M.VFX.unhookPlayer)
     M.U.connect(workspace:GetPropertyChangedSignal("CurrentCamera"), function()
         if not M.ST.waitForVisuals then M.VFX.bind("camera", workspace.CurrentCamera) end
     end)
     -- Defer the initial roster to the boot-only scan after client sync.
-end
-
-function M.VFX.runStaticMapStrip()
-    local st=M.ST
-    if not M.CFG.STATIC_MAP_STRIP or st.render3D==false or BUS.isReconnecting
-        or st.mapDone or st.mapBusy then return end
-    st.visualEpoch=st.visualEpoch or 0
-    local epoch=st.visualEpoch
-    st.mapBusy=true
-    local ok,complete=pcall(M.VFX.walk,workspace, function(obj)
-        if obj:IsA("BasePart") then
-            obj.Material = Enum.Material.SmoothPlastic
-            obj.Reflectance = 0
-            obj.CastShadow = false
-            if obj:IsA("MeshPart") then obj.RenderFidelity = Enum.RenderFidelity.Performance end
-        elseif obj:IsA("SurfaceAppearance") then
-            obj:Destroy()
-        end
-    end,nil,epoch)
-    st.mapBusy=nil
-    if ok and complete and epoch==st.visualEpoch then st.mapDone=true end
 end
 
 --====================================================================
@@ -1327,7 +1571,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.10 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.16 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1425,11 +1669,15 @@ function M.UI.build()
         if M.U.set3D(next3D) then
             M.ST.manual2DLocked = not next3D
             M.ST.manual3DOverride = next3D
+            M.ST.previewAt=next3D and os.clock() or nil
+            M.ST.previewGaps=M.ST.longGaps or 0
+            M.ST.renderRetryAt=nil
+            M.ST.renderFails=0
+            M.ST.renderPaused=false
             M.ST.auto2DActive = false
             M.UI.update3DBtn()
             if next3D then
                 pcall(M.VFX.ensureFolderHooks)
-                pcall(M.VFX.runStaticMapStrip)
             end
         end
     end)
@@ -1443,7 +1691,7 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM"}
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM","COS","HEAP"}
 -- At most 600 intervals over 3s fit in 30 minutes. Scan only on demand.
 function M.UI.gaps(st,now)
     local a,b=0,0
@@ -1471,7 +1719,13 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==9 then
+    if page==10 then
+        local a=st.cosCounts or {}
+        text=string.format("A%d H%d B%d M%d N%d G%d X%d F%d",a.A or 0,a.H or 0,a.B or 0,a.M or 0,a.N or 0,a.G or 0,a.X or 0,st.faceCount or 0)
+    elseif page==11 then
+        pcall(M.TELEM.sampleMemory,os.clock())
+        text=string.format("VM %sM Obj %s Audio %sM",st.vmMb or "-",st.objCount or "-",st.soundMb or "-")
+    elseif page==9 then
         pcall(M.TELEM.sampleMemory,os.clock())
         text=string.format("%s T%s L%s I%s FX%s",M.U.fmtRam(st.lastRamMb),
             st.textureMb or "-",st.luaMb or "-",st.objectMb or "-",st.fxMb or "-")
@@ -1673,7 +1927,7 @@ function M.RECON.trigger(reason, mode)
     BUS.isReconnecting = true
     BUS.atlasReady = false
     BUS.isConverting = false
-    -- Always restore 3D and 60 FPS for clean prompt visibility & teleport
+    -- Keep prompts visible at the steady cap during recovery
     M.U.set3D(true)
     M.U.syncCap(true)
     task.spawn(function()
@@ -1717,7 +1971,7 @@ function M.RECON.trigger(reason, mode)
             M.UI.showReconnectOverlay("Save lock: 3 tries used. Auto-rejoin paused.",nil)
             warn("Atlas: save lock retry limit. Check previous session before manual rejoin.")
         end
-        local retryAt,floods=0,0
+        local retryAt,floods,attempts=0,0,0
         local counted=false
         local function waitForSave()
             if not locked then
@@ -1791,6 +2045,8 @@ function M.RECON.trigger(reason, mode)
                         end
                         if paused then return end
                         if allowSend then
+                            local sentAt=os.clock()
+                            attempts=math.min(4,attempts+1)
                             local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
                             if not ok then M.ST.tpFailed = true end
                             -- Keep telemetry intact if a voluntary retry is cancelled.
@@ -1811,6 +2067,12 @@ function M.RECON.trigger(reason, mode)
                                 retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
                             else
                                 floods = 0
+                            end
+                            -- A dispatch can time out without TeleportInitFailed.
+                            -- Keep the first retry, then widen intervals for live DC recovery.
+                            if mode=="normal" and not optional and not locked and attempts>=2 then
+                                local interval=math.min(180,M.CFG.TP_COOLDOWN_SEC*2^(attempts-1))
+                                retryAt=math.max(retryAt,sentAt+interval+UID%17)
                             end
                             label="TP Guard"
                             if locked or M.RECON.checkSave() then waitForSave() end
@@ -2341,6 +2603,7 @@ function M.GUARD.step()
         local consecutive=st.lastGapAt and now>=st.lastGapAt and now-st.lastGapAt<=60
         st.lastGapAt=now
         st.lightUntil=now+(consecutive and 60 or 15)
+        if consecutive or gap>=10 then st.delayUntil=now+60 end
     end
     if (st.lastGuardAt and (now<st.lastGuardAt or now-st.lastGuardAt>4*cfg.FAST_TICK))
         or (st.guardWall and (wall<st.guardWall or wall-st.guardWall>4*cfg.FAST_TICK+1)) then
@@ -2694,6 +2957,13 @@ function M.TELEM.sampleMemory(now)
     if now<(st.nextMemSample or 0) then return end
     st.nextMemSample=now+60
     st.textureMb,st.luaMb,st.objectMb,st.fxMb=nil,nil,nil,nil
+    st.vmMb,st.objCount,st.soundMb=nil,nil,nil
+    if type(gcinfo)=="function" then
+        local ok,kb=pcall(gcinfo)
+        if ok and type(kb)=="number" and kb>=0 then st.vmMb=math.floor(kb/1024+0.5) end
+    end
+    local ok,n=pcall(function() return stats.InstanceCount end)
+    if ok and type(n)=="number" and n>=0 then st.objCount=math.floor(n) end
     if not stats or not stats.MemoryTrackingEnabled then return end
     local function read(tag)
         local ok,n=pcall(function() return stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag[tag]) end)
@@ -2703,6 +2973,7 @@ function M.TELEM.sampleMemory(now)
     st.luaMb=read("LuaHeap")
     st.objectMb=read("Instances")
     st.fxMb=read("GraphicsParticles")
+    pcall(function() if Enum.DeveloperMemoryTag.Sounds then st.soundMb=read("Sounds") end end)
 end
 
 function M.TELEM.checkRamAndFlush(now)
@@ -2710,8 +2981,8 @@ function M.TELEM.checkRamAndFlush(now)
     local st = M.ST
     local mb = M.U.getRamMb()
     st.lastRamMb = mb or 0
-    if mb and mb<=M.CFG.RAM_TRIM_MB then st.trimPass=nil st.emptyPasses=0 end
-    if mb and mb<M.CFG.RAM_OOM_MB and (st.reportPage==9 or mb>M.CFG.RAM_TRIM_MB) then
+    if not M.CFG.EARLY_PARTICLES and mb and mb<=M.CFG.RAM_TRIM_MB then st.trimPass=nil st.emptyPasses=0 end
+    if mb and mb<M.CFG.RAM_OOM_MB and (st.reportPage==9 or st.reportPage==11 or mb>M.CFG.RAM_TRIM_MB) then
         pcall(M.TELEM.sampleMemory,now)
     end
     if mb then
@@ -2747,7 +3018,8 @@ function M.TELEM.checkRamAndFlush(now)
         return
     end
     M.U.syncCap(true)
-    if mb and mb < M.CFG.RAM_SOFT_2D_MB then st.manual3DOverride = false end
+    if mb and mb < M.CFG.RAM_SOFT_2D_MB and not st.previewAt then st.manual3DOverride=false end
+    if st.previewAt and now-st.previewAt>=60 then st.manual3DOverride=false end
     -- Hard OOM Guard (2350MB x 3 strikes)
     if st.lastRamAt and now - st.lastRamAt > 2 * M.CFG.SLOW_TICK then
         st.oomStrikes = 0
@@ -2849,6 +3121,7 @@ function M.TELEM.maintenance(now)
     -- Best-effort render cycle. Texture eviction is engine-controlled.
     if not BUS.isReconnecting and (now - st.lastFlushClock) >= st.flushInterval then
         st.lastFlushClock = now
+        if st.previewAt or st.renderPaused or st.renderRetryAt or now<(st.delayUntil or 0) then return end
         local pf = st.render3D and workspace:FindFirstChild("Particles")
         if pf then
             -- Like initial discovery, maintenance must not flood the live FIFO.
@@ -2902,6 +3175,15 @@ function M.BOOT.snapshotGuis()
         end)
     end
     return snap
+end
+
+-- Close only the automatic boot preview, never a requested manual preview.
+function M.BOOT.resume2D()
+    local st=M.ST
+    if st.render3D and M.CFG.EARLY_2D and st.waitForVisuals and not st.manual3DOverride
+        and not BUS.isReconnecting and game.PlaceId==M.CFG.PLACE_ID then
+        M.U.set3D(false)
+    end
 end
 
 function M.BOOT.checkAtlasState(beforeSnap)
@@ -2971,15 +3253,45 @@ function M.BOOT.measure(label,fn,...)
     return ok
 end
 
+-- Reconcile a failed 2D request without waiting for RAM pressure.
+-- Manual 3D stays on unless new stalls recur after a 30-second grace.
+function M.BOOT.renderPolicy(now)
+    local st=M.ST
+    if not BUS.atlasReady or BUS.isReconnecting or not st.render3D then return end
+    if not (M.CFG.DISABLE_3D_ON_SETTLE or st.manual2DLocked) then return end
+    if st.previewAt then
+        if now-st.previewAt<30 or now>=(st.delayUntil or 0)
+            or (st.longGaps or 0)-(st.previewGaps or 0)<2 then return end
+    elseif st.manual3DOverride then return end
+    if now<(st.renderRetryAt or 0) then return end
+    st.renderRetryAt=now+60
+    if M.U.set3D(false) then
+        st.manual3DOverride,st.previewAt,st.renderRetryAt=false,nil,nil
+        st.renderFails,st.renderPaused=0,false
+        st.auto2DActive=false
+        if M.UI then pcall(M.UI.update3DBtn) end
+    else
+        st.renderFails=math.min(4,(st.renderFails or 0)+1)
+        st.renderRetryAt=now+({5,15,60,300})[st.renderFails]
+        if st.renderFails>=2 and not st.renderPaused then
+            st.renderPaused=true
+            pcall(M.VFX.sleep)
+        end
+    end
+end
+
 function M.BOOT.visualTick(now)
     local st=M.ST
     local light=now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+    if M.COS then pcall(M.COS.tick,now) end
+    if M.CFG.TRIM_BEE_FACES then pcall(M.VFX.faceTick,now) end
+    if st.render3D and M.BOOT.renderPolicy then M.BOOT.renderPolicy(now) end
     if st.render3D==false and (st.trimPass or (now>=(st.nextTrim or 0)
-        and (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB)) then
+        and (M.CFG.EARLY_PARTICLES or (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB))) then
         if not M.BOOT.measure("TRIM",M.VFX.trimTick,now) then st.trimPass=nil st.nextTrim=now+300 end
     end
     local n=st.vfxSize or 0
-    if n>0 and st.render3D~=false then
+    if n>0 and st.render3D~=false and not st.renderPaused and now>=(st.delayUntil or 0) then
         local budget=40
         if light and n<200 then budget=n<80 and 12 or 24
         elseif (st.lastDrain or 0)>0.003 and n<80 then budget=20 end
@@ -3081,6 +3393,9 @@ function M.BOOT.run()
         M.RECON.trigger("Boot Timeout", "normal")
         return
     end
+    M.BOOT.resume2D()
+    pcall(M.VFX.faceTick,os.clock())
+    pcall(M.COS.tick,os.clock())
     M.U.hideCoreGui()
     M.UI.setStatusText("BEE VFX")
     -- Skip roster / particle traversal when the session is headed straight to 2D.
@@ -3169,6 +3484,7 @@ function M.BOOT.run()
     local uiLimit=bootStart+limit-M.CFG.SETTLE_AFTER_LOAD-1
     local deadline=math.min(uiLimit,os.clock()+60)
     while not failed and not BUS.isReconnecting and os.clock() < deadline do
+        pcall(M.VFX.faceTick,os.clock())
         pcall(M.VFX.drainQueue,40)
         local ok, state = pcall(M.BOOT.checkAtlasState, beforeSnap)
         if ok and state == "full" then opened = true break end
@@ -3184,6 +3500,7 @@ function M.BOOT.run()
     end
     if abortBoot() then return end
     if opened then
+        M.BOOT.resume2D()
         M.UI.setStatusText("SETTLING...")
         task.wait(M.CFG.SETTLE_AFTER_LOAD)
         if abortBoot() then return end
@@ -3216,9 +3533,9 @@ function M.BOOT.run()
     BUS.atlasReady = true
     M.U.syncCap(true)
     if M.CFG.DISABLE_3D_ON_SETTLE and not M.ST.manual3DOverride then
-        M.U.set3D(false)
+        if not M.U.set3D(false) then M.ST.renderRetryAt=os.clock()+5 end
     end
-    M.ST.nextTrim=os.clock()+5+SLOT*2
+    M.ST.nextTrim=os.clock()+(M.CFG.EARLY_PARTICLES and SLOT*0.25 or (5+SLOT*2))
     M.ST.waitForVisuals=nil
     -- Only these two periodic workers belong to master.
     task.spawn(function()
@@ -3256,7 +3573,7 @@ function M.BOOT.run()
                 measure("PINE",M.TELEM.countPineTreeCrowd)
                 st.crowdDue=t+60
             end
-            if not st.render3D and (st.accessoryIds or (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB) then
+            if not st.render3D and (M.CFG.EARLY_TEXTURES or st.accessoryIds or (st.lastRamMb or 0)>M.CFG.RAM_TRIM_MB) then
                 measure("TEX",M.VFX.trimAccessories,t)
             end
             measure("HUD",M.UI.refreshPill)
@@ -3270,7 +3587,7 @@ function M.BOOT.run()
                 st.maintDue=os.clock()+60
             end
             if not M.BOOT.workerReady() then return end
-            if st.render3D then
+            if st.render3D and not st.renderPaused and not st.renderRetryAt and os.clock()>=(st.delayUntil or 0) then
                 measure("HOOK",M.VFX.ensureFolderHooks)
                 pcall(M.DAILY.syncFrames)
             end
@@ -3280,10 +3597,9 @@ function M.BOOT.run()
             task.wait(remaining>=1 and remaining or math.min(M.CFG.SLOW_TICK,5+0.25*SLOT))
         end
     end)
-    if M.ST.render3D and M.CFG.DISABLE_3D_ON_SETTLE and not BUS.isReconnecting then
+    if M.ST.render3D and M.CFG.DISABLE_3D_ON_SETTLE and not M.ST.renderRetryAt and not BUS.isReconnecting then
         pcall(M.VFX.ensureFolderHooks)
     end
-    if not BUS.isReconnecting then pcall(M.VFX.runStaticMapStrip) end
 end
 
 local okBoot = pcall(M.BOOT.run)
