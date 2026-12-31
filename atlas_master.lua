@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.22 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.23 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -15,9 +15,9 @@ M.CFG = {
     TRIM_BEE_FACES       = true,   -- Exact Face decals under Bees only.
     TRIM_ACCESSORY_TEXTURES = true, -- Other players only, 2D only.
     RAM_TRIM_MB          = 1000,   -- Soft target only, never a restart threshold.
-    BOOT_FPS             = 60,
+    BOOT_FPS             = 30,
     STEADY_FPS           = 15,      -- Steady requested cap
-    NUDGE_FPS            = 45,
+    NUDGE_FPS            = 20,
     DISABLE_3D_ON_SETTLE = true,    -- Manual 3D available from the HUD
     BOOT_TIMEOUT         = 75,
     BOOT_HARD_CAP_SEC    = 180,
@@ -111,8 +111,8 @@ if type(env.ATLAS_OVERRIDES) == "table" then
     M.CFG.RAM_CRITICAL_MB = bounded(M.CFG.RAM_CRITICAL_MB,2500,bounded(M.CFG.RAM_OOM_MB,2350,2350,4096),4096)
     M.CFG.STALL_REJOIN_SEC = bounded(M.CFG.STALL_REJOIN_SEC,1800,bounded(M.CFG.STALL_RED_SEC,1200,1200,86400),86400)
     M.CFG.STEADY_FPS           = math.max(15, math.floor(tonumber(M.CFG.STEADY_FPS) or 15))
-    M.CFG.NUDGE_FPS            = math.max(15, math.floor(tonumber(M.CFG.NUDGE_FPS) or 45))
-    M.CFG.BOOT_FPS             = math.max(15, math.floor(tonumber(M.CFG.BOOT_FPS) or 60))
+    M.CFG.NUDGE_FPS            = math.max(15, math.floor(tonumber(M.CFG.NUDGE_FPS) or 20))
+    M.CFG.BOOT_FPS             = math.max(15, math.floor(tonumber(M.CFG.BOOT_FPS) or 30))
     M.CFG.FAST_TICK            = math.max(0.5, tonumber(M.CFG.FAST_TICK) or 1.5)
     M.CFG.SLOW_TICK            = math.max(5, tonumber(M.CFG.SLOW_TICK) or 30)
     M.CFG.WEBHOOK_COOLDOWN_SEC = math.max(0, tonumber(M.CFG.WEBHOOK_COOLDOWN_SEC) or 180)
@@ -880,7 +880,7 @@ function M.VFX.trimAccessories(now)
     M.VFX.restoreTextures(not enabled)
     if not enabled or (not M.CFG.EARLY_TEXTURES and (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB) or now<(st.nextAccessory or 0)
         or BUS.hiveBurstActive or BUS.isConverting or st.isNudging or now<(st.lightUntil or 0) then return end
-    st.nextAccessory=now+25
+    st.nextAccessory=now+((st.lastRamMb or 0)>=1200 and 120 or 45)+SLOT
     local players=M.S.Players
     local list=players:GetPlayers()
     if #list<=1 or (st.accessoryCount or 0)>=64 then return end
@@ -1580,7 +1580,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.22 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.23 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1668,7 +1668,9 @@ function M.UI.build()
     bCorner.Parent = btn
     M.U.connect(lbl.Activated, function()
         if not BUS.atlasReady or BUS.isReconnecting or not lbl.Parent then return end
-        M.ST.reportPage = ((M.ST.reportPage or 0) + 1) % #M.UI.pages
+        -- Put both history pages immediately after LIVE. Keep metric IDs stable.
+        local page=M.ST.reportPage or 0
+        M.ST.reportPage = page==0 and 13 or page==13 and 14 or page==14 and 1 or (page+1)%13
         M.ST.showTrend = M.ST.reportPage == 1
         pcall(M.UI.refreshPill)
     end)
@@ -1700,7 +1702,120 @@ function M.UI.build()
     end)
 end
 
-M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM","COS","HEAP","DELTA"}
+-- Local per-user history. No webhook, player names, inventory, or message text.
+M.HIST={rows={},status="WAIT",path="atlas_ram_"..tostring(UID)..".csv",
+    header="unix,time_PH,event,samples,sum_mb,peak_mb,observed_s,gaps,last_mb,avg_mb,vm_mb,objects,texture_mb,lua_mb,instances_mb,fx_mb,audio_mb,honey_hr,earned_session,render,session_s,ram_5m,vm_5m,objects_5m",
+    count=0,sum=0,peak=0,lastGap=0,seconds=0}
+do
+    local H=M.HIST
+    local function num(x)
+        if type(x)=="number" and x==x and math.abs(x)<1e18 then return tostring(math.floor(x+0.5)) end
+        return ""
+    end
+    local function add(line)
+        if #H.rows>=360 then table.remove(H.rows,1) end
+        H.rows[#H.rows+1]=line
+    end
+    local function load()
+        if UID<=0 or type(isfile)~="function" or type(readfile)~="function" or type(writefile)~="function" then return false end
+        local exists=isfile(H.path)
+        if exists==false then return true end
+        if not exists then return false end
+        local data=readfile(H.path)
+        if type(data)~="string" or #data>180000 or data:sub(1,#H.header+1)~=H.header.."\n" then return false end
+        for row in data:gmatch("([^\n]+)\n") do
+            if #row<440 and row:match("^%d+,[%d :%-]+,[A-Z0-9]+,%d+,%d+,%d+,%d+,%d+,") then add(row) end
+        end
+        return true
+    end
+    local function report(wall)
+        local count,sum,peak,secs,gaps,recover,errors=0,0,0,0,0,0,0
+        for _,row in ipairs(H.rows) do
+            local t,event,n,total,p,s,g=row:match("^(%d+),[^,]+,([A-Z0-9]+),(%d+),(%d+),(%d+),(%d+),(%d+),")
+            if t and wall>=tonumber(t) and wall-tonumber(t)<43200 then
+                count,sum=count+tonumber(n),sum+tonumber(total)
+                peak=math.max(peak,tonumber(p))
+                secs,gaps=secs+tonumber(s),gaps+tonumber(g)
+                if event=="E279" or event=="REJOIN" then recover=recover+1 end
+                if event=="E279" or event=="LATE279" then errors=errors+1 end
+            end
+        end
+        H.summary=string.format("A%s P%s G%d R%d E%d",count>0 and num(sum/count) or "-",count>0 and peak or "-",gaps,recover,errors)
+        H.seen=math.min(720,math.floor(secs/60))
+    end
+    local function save(event)
+        local wall=os.time()
+        if not H.loaded then
+            H.loaded=true
+            local ok,result=pcall(load)
+            H.disk=ok and result
+        end
+        local st=M.ST
+        local gaps=st.longGaps or 0
+        local valid=H.count>0
+        local row=table.concat({tostring(wall),os.date("!%Y-%m-%d %H:%M:%S",wall+28800),event,
+            H.count,H.sum,H.peak,H.seconds,math.max(0,gaps-H.lastGap),
+            num(H.lastMb),valid and num(H.sum/H.count) or "",num(st.vmMb),num(st.objCount),
+            num(st.textureMb),num(st.luaMb),num(st.objectMb),num(st.fxMb),num(st.soundMb),
+            num(BUS.honeyPerHr),num(st.earnedTotal),st.render3D and "3D" or "2D",
+            H.start and math.max(0,wall-H.start) or 0,num(st.ramDelta),num(st.vmDelta),num(st.objDelta)},",")
+        add(row)
+        H.lastGap,H.count,H.sum,H.peak,H.seconds,H.lastMb=gaps,0,0,0,0,nil
+        H.due=wall+300
+        H.status="RAM"
+        if H.disk then
+            local data=H.header.."\n"..table.concat(H.rows,"\n").."\n"
+            if M.U.writeStr(H.path,data) and M.U.readStr(H.path)==data then H.status="CSV" end
+        end
+        report(wall)
+    end
+    function H.flush(event)
+        if H.busy then H.pending=event return end
+        H.busy=true
+        local ok=pcall(save,event)
+        H.busy=false
+        if not ok then H.status="RAM" H.due=os.time()+300 end
+        if H.pending then
+            local pending=H.pending
+            H.pending=nil
+            H.flush(pending)
+        end
+    end
+    function H.sample(mb)
+        local wall=os.time()
+        if H.prev then
+            local dt=wall-H.prev
+            if dt>0 and dt<=2*M.CFG.SLOW_TICK+1 then H.seconds=H.seconds+dt end
+        end
+        H.prev=wall
+        H.lastMb=nil
+        if mb and mb>0 and mb<100000 then
+            H.lastMb=math.floor(mb+0.5)
+            H.count,H.sum=H.count+1,H.sum+H.lastMb
+            H.peak=math.max(H.peak,H.lastMb)
+        end
+        if mb and mb>0 and mb<100000 and H.start and wall-H.start>=900 then
+            if not H.baseTime then H.baseTime,H.baseMb=wall,mb end
+            if wall-H.baseTime>=1800 then
+                H.slope=string.format("%+.0fM/h",(mb-H.baseMb)*3600/(wall-H.baseTime))
+            end
+        end
+        if not H.start then
+            H.start=wall
+            H.due=wall+300
+            H.flush("START")
+        elseif wall>=H.due or wall<H.due-300 then H.flush("SAMPLE") end
+    end
+    function H.recovery()
+        if M.RECON.joinFailed and not H.saw279 then
+            H.saw279=true
+            H.flush(H.recovering and "LATE279" or "E279")
+        elseif not H.recovering then H.flush("REJOIN") end
+        H.recovering=true
+    end
+end
+
+M.UI.pages={"LIVE","TREND","TIME","CYCLE","FPS","RAM","VFX","GAPS","PERF","MEM","COS","HEAP","DELTA","12H","RUN"}
 -- At most 600 intervals over 3s fit in 30 minutes. Scan only on demand.
 function M.UI.gaps(st,now)
     local a,b=0,0
@@ -1728,7 +1843,11 @@ function M.UI.refreshPill()
     if not (ui.lbl and ui.lbl.Parent and ui.bar and ui.bar.Parent and ui.badge and ui.badge.Parent) then return end
     local page=st.reportPage or 0
     local text
-    if page==12 then
+    if page==14 then
+        text=string.format("12h %dm | %s | %dm",M.HIST.seen or 0,M.HIST.slope or "--M/h",math.floor(math.max(0,os.time()-(M.HIST.start or os.time()))/60))
+    elseif page==13 then
+        text=M.HIST.status.." "..(M.HIST.summary or "Waiting")
+    elseif page==12 then
         text=string.format("P%s 5m RAM%s VM%s Obj%s",st.ramTier or "-",st.ramDelta or "-",st.vmDelta or "-",st.objDelta or "-")
     elseif page==10 then
         local a=st.cosCounts or {}
@@ -1983,7 +2102,10 @@ function M.RECON.trigger(reason, mode)
                 end
             end
         end
-        if not optional then finishSession() end
+        if not optional then
+            finishSession()
+            if M.HIST then pcall(M.HIST.recovery) end
+        end
         local function cancelIfLoaded(previousStamp)
             if M.RECON.joinFailed or M.RECON.savePending or not optional or M.U.getCoreStat("Pollen")==0 then return false end
             if previousStamp then M.U.writeStr(M.ST.rejoinFile,tostring(previousStamp)) end
@@ -2050,6 +2172,7 @@ function M.RECON.trigger(reason, mode)
                     M.RECON.cancellable=false
                     finishSession()
                 end
+                if M.HIST then pcall(M.HIST.recovery) end
                 mode="279"
                 joinTries=M.RECON.recent279()
                 scheduleJoin(os.clock())
@@ -2114,6 +2237,7 @@ function M.RECON.trigger(reason, mode)
                                 attempts=math.min(4,attempts+1)
                                 local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
                                 if not ok then M.ST.tpFailed = true end
+                                if M.HIST and not M.HIST.recovering then pcall(M.HIST.recovery) end
                                 -- Keep telemetry intact if a voluntary retry is cancelled.
                                 if optional and ok and M.DAILY.row then
                                     if not counted then
@@ -3123,7 +3247,12 @@ function M.TELEM.pressure(st,mb,now)
     if busy then
         st.cosInterval,st.facesInterval=240,180
     end
-    if st.ramDelta and st.ramDelta>=32 then st.auditInterval=1 end
+    -- Avoid repeated optional scans under pressure. Retain ownership checks.
+    if busy or mb>=1050 or (st.ramDelta and st.ramDelta>=32) then
+        st.auditInterval=math.max(st.auditInterval,3)
+        st.cosInterval=math.max(st.cosInterval,mb>=1200 and 300 or 210)
+        st.facesInterval=math.max(st.facesInterval,mb>=1200 and 240 or 150)
+    end
 end
 function M.TELEM.checkRamAndFlush(now)
     if BUS.isReconnecting then return end
@@ -3174,6 +3303,8 @@ function M.TELEM.checkRamAndFlush(now)
         st.auditInterval,st.cosInterval,st.facesInterval=nil,nil,nil
         st.growthAt,st.growthRuns,st.growthUntil=nil,0,nil
     end
+    pcall(M.HIST.sample,mb)
+    if BUS.isReconnecting then return end
     if mb and mb >= M.CFG.RAM_CRITICAL_MB then
         pcall(M.U.sendWebhook,"Critical OOM", "RAM "..M.U.fmtRam(mb).." | "..tostring(BUS.progSummary),
             {urgent=true,bypassCooldown=true})
@@ -3417,14 +3548,15 @@ function M.BOOT.measure(label,fn,...)
 end
 
 -- Reconcile a failed 2D request without waiting for RAM pressure.
--- Manual 3D stays on unless new stalls recur after a 30-second grace.
+-- Manual 3D preview expires after 60 seconds, or after 30 seconds with repeated stalls.
 function M.BOOT.renderPolicy(now)
     local st=M.ST
     if not BUS.atlasReady or BUS.isReconnecting or not st.render3D then return end
     if not (M.CFG.DISABLE_3D_ON_SETTLE or st.manual2DLocked) then return end
     if st.previewAt and not st.renderRetryAt then
-        if now-st.previewAt<30 or now>=(st.delayUntil or 0)
-            or (st.longGaps or 0)-(st.previewGaps or 0)<2 then return end
+        if now-st.previewAt<30 then return end
+        if now-st.previewAt<60 and (now>=(st.delayUntil or 0)
+            or (st.longGaps or 0)-(st.previewGaps or 0)<2) then return end
     elseif st.manual3DOverride and not (st.previewAt and st.renderRetryAt) then return end
     if now<(st.renderRetryAt or 0) then return end
     st.renderRetryAt=now+60
@@ -3505,7 +3637,7 @@ function M.BOOT.run()
             M.RECON.trigger("Boot Hard Cap","normal")
         end
     end)
-    -- 1. Immediate safety net (60 FPS + UI + Reconnect/Anti-AFK + VFX cull)
+    -- 1. Immediate safety net (boot cap + UI + Reconnect/Anti-AFK + VFX cull)
     M.U.syncCap(true)
     M.UI.build()
     M.ST.bootStart=bootStart
@@ -3574,8 +3706,8 @@ function M.BOOT.run()
         end)
     end
     if abortBoot() then return end
-    -- 3. Deterministic per-UserId launch stagger (0s..19.3s across 8 instances)
-    local bootDelay = SLOT * 2.5 + (math.floor(UID / 8) % 10) * 0.2
+    -- 3. Deterministic per-UserId launch stagger (0s..30.7s before loading Atlas)
+    local bootDelay = SLOT * 4 + (math.floor(UID / 8) % 10) * 0.3
     if bootDelay > 0 then
         M.UI.setStatusText(string.format("STAGGER %ds...", math.ceil(bootDelay)))
         task.wait(bootDelay)
