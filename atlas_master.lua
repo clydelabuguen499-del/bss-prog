@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.20 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.22 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -1580,7 +1580,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.20 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.22 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1927,6 +1927,35 @@ function M.RECON.checkSave()
     return visible and M.RECON.noteSave(prompt)
 end
 
+-- Only a recent failed dispatch can carry its backoff across sessions.
+function M.RECON.joinFile()
+    return "atlas_rejoin_279_"..tostring(UID)..".txt"
+end
+
+function M.RECON.recent279()
+    local raw=M.U.readStr(M.RECON.joinFile())
+    if type(raw)~="string" or #raw>32 then return 0 end
+    local stamp,count=raw:match("^(%d+):([123])$")
+    if not stamp then return 0 end
+    local age=os.time()-tonumber(stamp)
+    if age<0 or age>=600 then return 0 end
+    return tonumber(count)
+end
+
+function M.RECON.is279(msg)
+    if type(msg)~="string" then return false end
+    local t=msg:lower():gsub("%s+"," ")
+    return t:find("error code%s*:?%s*279%f[%D]")~=nil
+        or t:find("no response from server",1,true)~=nil
+        or t:find("no response from the server",1,true)~=nil
+end
+
+function M.RECON.note279(msg)
+    if M.RECON.savePending or not M.RECON.is279(msg) then return end
+    M.RECON.joinFailed=true
+    if M.RECON.active then M.ST.tpFailed=true end
+end
+
 function M.RECON.trigger(reason, mode)
     if mode=="lock" then M.RECON.savePending=true end
     if M.RECON.active then return end
@@ -1956,7 +1985,7 @@ function M.RECON.trigger(reason, mode)
         end
         if not optional then finishSession() end
         local function cancelIfLoaded(previousStamp)
-            if M.RECON.savePending or not optional or M.U.getCoreStat("Pollen")==0 then return false end
+            if M.RECON.joinFailed or M.RECON.savePending or not optional or M.U.getCoreStat("Pollen")==0 then return false end
             if previousStamp then M.U.writeStr(M.ST.rejoinFile,tostring(previousStamp)) end
             M.ST.lastActClock=os.clock()
             -- A cancelled voluntary recovery must earn a fresh stall interval.
@@ -2008,7 +2037,23 @@ function M.RECON.trigger(reason, mode)
             retryAt=os.clock()+(mode=="dead" and 1.5 or delay)
         end
         local label=reason
+        local joinTries=0
+        local function scheduleJoin(base)
+            local delay=({30,60,120,180})[math.min(4,joinTries+1)]
+            retryAt=math.max(retryAt,base+delay+UID%17)
+            label="Error 279 | Retry "..tostring(joinTries+1)
+        end
         while not paused do
+            if M.RECON.joinFailed and not locked and not M.RECON.savePending and mode~="279" and mode~="273" then
+                if optional then
+                    optional=false
+                    M.RECON.cancellable=false
+                    finishSession()
+                end
+                mode="279"
+                joinTries=M.RECON.recent279()
+                scheduleJoin(os.clock())
+            end
             if not locked and M.RECON.savePending then waitForSave() end
             if paused then return end
             if cancelIfLoaded() then return end
@@ -2057,36 +2102,49 @@ function M.RECON.trigger(reason, mode)
                         if paused then return end
                         if allowSend then
                             local sentAt=os.clock()
-                            attempts=math.min(4,attempts+1)
-                            local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
-                            if not ok then M.ST.tpFailed = true end
-                            -- Keep telemetry intact if a voluntary retry is cancelled.
-                            if optional and ok and M.DAILY.row then
-                                if not counted then
-                                    M.DAILY.row.rejoins=(M.DAILY.row.rejoins or 0)+1
-                                    counted=true
+                            if mode=="279" and not locked then
+                                joinTries=joinTries+1
+                                M.U.writeStr(M.RECON.joinFile(),tostring(os.time())..":"..math.min(3,joinTries))
+                                if M.RECON.checkSave() then
+                                    waitForSave()
+                                    allowSend=false
                                 end
-                                pcall(M.DAILY.save,os.clock(),true)
                             end
-                            for cd = M.CFG.TP_COOLDOWN_SEC, 1, -1 do
-                                M.UI.showReconnectOverlay("Awaiting TP", cd)
-                                task.wait(1)
-                                if M.ST.tpFailed or (not locked and M.RECON.savePending) then break end
+                            if allowSend then
+                                attempts=math.min(4,attempts+1)
+                                local ok = pcall(function() M.S.Teleport:Teleport(M.CFG.PLACE_ID, LP) end)
+                                if not ok then M.ST.tpFailed = true end
+                                -- Keep telemetry intact if a voluntary retry is cancelled.
+                                if optional and ok and M.DAILY.row then
+                                    if not counted then
+                                        M.DAILY.row.rejoins=(M.DAILY.row.rejoins or 0)+1
+                                        counted=true
+                                    end
+                                    pcall(M.DAILY.save,os.clock(),true)
+                                end
+                                for cd = M.CFG.TP_COOLDOWN_SEC, 1, -1 do
+                                    M.UI.showReconnectOverlay("Awaiting TP", cd)
+                                    task.wait(1)
+                                    if M.ST.tpFailed or (not locked and M.RECON.savePending) then break end
+                                end
+                                if M.ST.lastTpResult == Enum.TeleportResult.Flooded then
+                                    floods = math.min(4, floods + 1)
+                                    retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
+                                else
+                                    floods = 0
+                                end
+                                -- A dispatch can time out without TeleportInitFailed.
+                                -- Keep the first retry, then widen intervals for live DC recovery.
+                                if mode=="normal" and not optional and not locked and attempts>=2 then
+                                    local interval=math.min(180,M.CFG.TP_COOLDOWN_SEC*2^(attempts-1))
+                                    retryAt=math.max(retryAt,sentAt+interval+UID%17)
+                                end
+                                label="TP Guard"
+                                if locked or M.RECON.checkSave() then waitForSave()
+                                elseif mode=="279" then
+                                    scheduleJoin(sentAt)
+                                end
                             end
-                            if M.ST.lastTpResult == Enum.TeleportResult.Flooded then
-                                floods = math.min(4, floods + 1)
-                                retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
-                            else
-                                floods = 0
-                            end
-                            -- A dispatch can time out without TeleportInitFailed.
-                            -- Keep the first retry, then widen intervals for live DC recovery.
-                            if mode=="normal" and not optional and not locked and attempts>=2 then
-                                local interval=math.min(180,M.CFG.TP_COOLDOWN_SEC*2^(attempts-1))
-                                retryAt=math.max(retryAt,sentAt+interval+UID%17)
-                            end
-                            label="TP Guard"
-                            if locked or M.RECON.checkSave() then waitForSave() end
                         end
                     end
                 end
@@ -2100,8 +2158,12 @@ function M.RECON.handleErrorSignal(rawMsg)
         M.RECON.trigger("Session Lock","lock")
         return
     end
+    M.RECON.note279(rawMsg)
     if M.RECON.active then
-        if not M.RECON.savePending then M.RECON.checkSave() end
+        if not M.RECON.savePending and not M.RECON.checkSave() and not M.RECON.joinFailed then
+            pcall(function() M.RECON.note279(M.S.GuiService:GetErrorMessage()) end)
+            pcall(function() M.RECON.note279(M.RECON.readPromptText()) end)
+        end
         return
     end
     if M.RECON.active or M.RECON.pending then return end
@@ -2120,30 +2182,42 @@ function M.RECON.handleErrorSignal(rawMsg)
             codeVal = c.Value
             codeStr = tostring(c):lower()
         end)
+        local liveGuiMsg = ""
+        pcall(function() liveGuiMsg = M.S.GuiService:GetErrorMessage() or "" end)
+        local ok, prompt = pcall(M.RECON.readPromptText)
+        local fullMsg = (tostring(rawMsg or "") .. " " .. liveGuiMsg .. " " .. (ok and prompt or "")):lower()
+        if #fullMsg <= 2 and codeVal == 0 and not M.RECON.joinFailed then return end
+        if M.RECON.isSessionLockText(fullMsg) then
+            M.RECON.trigger("Session Lock", "lock")
+            return
+        end
+        if codeVal==273 or fullMsg:find("same account",1,true) or fullMsg:find("273",1,true) then
+            M.RECON.trigger("Same Account #273","273")
+            return
+        end
+        if codeVal==279 or M.RECON.joinFailed or M.RECON.is279(fullMsg) then
+            M.RECON.joinFailed=true
+            M.RECON.trigger("Error 279","normal")
+            return
+        end
         -- Ignore transient Teleport codes 769-775
         if (codeVal >= 769 and codeVal <= 775)
             or codeStr:find("teleport", 1, true)
             or codeStr:find("placelaunch", 1, true) then
             return
         end
-        local liveGuiMsg = ""
-        pcall(function() liveGuiMsg = M.S.GuiService:GetErrorMessage() or "" end)
-        local ok, prompt = pcall(M.RECON.readPromptText)
-        local fullMsg = (tostring(rawMsg or "") .. " " .. liveGuiMsg .. " " .. (ok and prompt or "")):lower()
-        if #fullMsg <= 2 and codeVal == 0 then return end
-        if M.RECON.isSessionLockText(fullMsg) then
-            M.RECON.trigger("Session Lock", "lock")
-            return
-        end
         if fullMsg:find("teleport", 1, true) or fullMsg:find("server is full", 1, true) or fullMsg:find("game is full", 1, true) then
             return
         end
-        if codeVal == 273 or fullMsg:find("same account", 1, true) or fullMsg:find("273", 1, true) then
-            M.RECON.trigger("Same Account #273", "273")
-        else
-            M.RECON.trigger("DC #" .. tostring(codeVal), "normal")
-        end
+        M.RECON.trigger("DC #" .. tostring(codeVal), "normal")
     end)
+end
+
+-- Catch a visible prompt even if ErrorMessageChanged was missed.
+function M.RECON.checkVisible279()
+    if M.RECON.active or M.RECON.pending or BUS.isReconnecting then return end
+    local text=M.RECON.readPromptText()
+    if M.RECON.is279(text) then M.RECON.handleErrorSignal(text) end
 end
 
 function M.RECON.hook()
@@ -2159,7 +2233,7 @@ function M.RECON.hook()
         if player ~= LP then return end
         M.ST.lastTpResult = result
         if M.RECON.active then
-            M.RECON.noteSave(message)
+            if not M.RECON.noteSave(message) then M.RECON.note279(message) end
             M.ST.tpFailed = true
         end
     end)
@@ -3434,8 +3508,9 @@ function M.BOOT.run()
     -- 1. Immediate safety net (60 FPS + UI + Reconnect/Anti-AFK + VFX cull)
     M.U.syncCap(true)
     M.UI.build()
-    pcall(M.RECON.hook)
     M.ST.bootStart=bootStart
+    pcall(M.RECON.hook)
+    pcall(M.RECON.checkVisible279)
     M.UI.setStatusText("PREP VFX")
     M.ST.waitForVisuals=M.CFG.DISABLE_3D_ON_SETTLE
     if game.PlaceId==M.CFG.PLACE_ID and M.CFG.EARLY_2D and M.ST.waitForVisuals then
@@ -3655,6 +3730,8 @@ function M.BOOT.run()
         while M.BOOT.workerReady() do
             local now = os.clock()
             local st,measure=M.ST,M.BOOT.measure
+            pcall(M.RECON.checkVisible279)
+            if not M.BOOT.workerReady() then return end
             measure("HONEY",M.TELEM.updateHoneyRing,now)
             if not M.BOOT.workerReady() then return end
             measure("RAM",M.TELEM.checkRamAndFlush,os.clock())
