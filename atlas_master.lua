@@ -1,5 +1,5 @@
 --====================================================================
--- atlas_master.lua v8.0.23 | 1537690962 | Low-memory mode, bounded boot and recovery
+-- atlas_master.lua v8.0.25 | 1537690962 | Low-memory mode, bounded boot and recovery
 -- FPS values are requested caps. The 45-FPS nudge briefly steps sideways and jumps.
 
 --====================================================================
@@ -878,7 +878,7 @@ function M.VFX.trimAccessories(now)
     local st=M.ST
     local enabled=M.CFG.TRIM_ACCESSORY_TEXTURES and st.render3D==false and BUS.atlasReady and not BUS.isReconnecting
     M.VFX.restoreTextures(not enabled)
-    if not enabled or (not M.CFG.EARLY_TEXTURES and (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB) or now<(st.nextAccessory or 0)
+    if now<(st.quickUntil or 0) or not enabled or (not M.CFG.EARLY_TEXTURES and (st.lastRamMb or 0)<=M.CFG.RAM_TRIM_MB) or now<(st.nextAccessory or 0)
         or BUS.hiveBurstActive or BUS.isConverting or st.isNudging or now<(st.lightUntil or 0) then return end
     st.nextAccessory=now+((st.lastRamMb or 0)>=1200 and 120 or 45)+SLOT
     local players=M.S.Players
@@ -1580,7 +1580,7 @@ function M.UI.setStatusText(txt)
         local ui=M.UI
         local text=tostring(txt or "")
         if M.ST.bootStart and not BUS.atlasReady then
-            text=string.format("8.0.23 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
+            text=string.format("8.0.25 %ds %s",math.floor(os.clock()-M.ST.bootStart),text)
         end
         if ui.lbl and ui.lbl.Parent and ui.message~=text then
             ui.lbl.Text=text
@@ -1703,8 +1703,8 @@ function M.UI.build()
 end
 
 -- Local per-user history. No webhook, player names, inventory, or message text.
-M.HIST={rows={},status="WAIT",path="atlas_ram_"..tostring(UID)..".csv",
-    header="unix,time_PH,event,samples,sum_mb,peak_mb,observed_s,gaps,last_mb,avg_mb,vm_mb,objects,texture_mb,lua_mb,instances_mb,fx_mb,audio_mb,honey_hr,earned_session,render,session_s,ram_5m,vm_5m,objects_5m",
+M.HIST={rows={},status="WAIT",path="atlas_ram_v25_"..tostring(UID)..".csv",
+    header="unix,time_PH,event,samples,sum_mb,peak_mb,observed_s,gaps,last_mb,avg_mb,vm_mb,objects,texture_mb,lua_mb,instances_mb,fx_mb,audio_mb,honey_hr,earned_session,render,session_s,ram_5m,vm_5m,objects_5m,reason,quick_mode",
     count=0,sum=0,peak=0,lastGap=0,seconds=0}
 do
     local H=M.HIST
@@ -1758,7 +1758,9 @@ do
             num(H.lastMb),valid and num(H.sum/H.count) or "",num(st.vmMb),num(st.objCount),
             num(st.textureMb),num(st.luaMb),num(st.objectMb),num(st.fxMb),num(st.soundMb),
             num(BUS.honeyPerHr),num(st.earnedTotal),st.render3D and "3D" or "2D",
-            H.start and math.max(0,wall-H.start) or 0,num(st.ramDelta),num(st.vmDelta),num(st.objDelta)},",")
+            H.start and math.max(0,wall-H.start) or 0,num(st.ramDelta),num(st.vmDelta),num(st.objDelta),
+            event=="REJOIN" and (M.RECON.cause or "") or "",
+            os.clock()<(st.quickUntil or 0) and 1 or 0},",")
         add(row)
         H.lastGap,H.count,H.sum,H.peak,H.seconds,H.lastMb=gaps,0,0,0,0,nil
         H.due=wall+300
@@ -2086,8 +2088,10 @@ function M.RECON.trigger(reason, mode)
     BUS.isReconnecting = true
     BUS.atlasReady = false
     BUS.isConverting = false
-    -- Keep prompts visible at the steady cap during recovery
-    M.U.set3D(true)
+    -- Preserve 2D during memory recovery. Show 3D if the first dispatch stalls.
+    M.RECON.cause=tostring(reason or "Unknown"):gsub("[^%w #.-]"," "):sub(1,56)
+    local keep2D=was3D==false and (M.RECON.cause:match("^OOM ") or M.RECON.cause:match("^Critical OOM "))
+    if not keep2D then M.U.set3D(true) end
     M.U.syncCap(true)
     task.spawn(function()
         local function finishSession()
@@ -2251,6 +2255,7 @@ function M.RECON.trigger(reason, mode)
                                     task.wait(1)
                                     if M.ST.tpFailed or (not locked and M.RECON.savePending) then break end
                                 end
+                                if keep2D then M.U.set3D(true) keep2D=false end
                                 if M.ST.lastTpResult == Enum.TeleportResult.Flooded then
                                     floods = math.min(4, floods + 1)
                                     retryAt = math.max(retryAt, os.clock()) + 25 * 2^(floods-1) + SLOT
@@ -3254,6 +3259,23 @@ function M.TELEM.pressure(st,mb,now)
         st.facesInterval=math.max(st.facesInterval,mb>=1200 and 240 or 150)
     end
 end
+-- Reduce optional work early. No new timers, no extra reconnect conditions.
+function M.TELEM.fastPressure(st,mb,now)
+    local elapsed=now-(st.quickAt or now)
+    local rise=mb and st.quickMb and elapsed>=15 and elapsed<=61 and mb-st.quickMb>=96
+    st.quickAt,st.quickMb=now,mb
+    if not mb then st.quickUntil=nil return end
+    if mb>=M.CFG.RAM_SOFT_2D_MB or (mb>=1200 and (rise or (st.ramDelta or 0)>=192)) then
+        st.quickUntil=now+90
+    elseif mb<M.CFG.RAM_CLEAR_2D_MB and not rise and (st.ramDelta or 0)<=0 then
+        st.quickUntil=nil
+    end
+    if now<(st.quickUntil or 0) then
+        st.growthUntil=math.max(st.growthUntil or 0,st.quickUntil)
+        st.cosPass,st.faceBatch,st.trimPass=nil,nil,nil
+        st.nextTrim=math.max(st.nextTrim or 0,st.quickUntil+SLOT*3)
+    end
+end
 function M.TELEM.checkRamAndFlush(now)
     if BUS.isReconnecting then return end
     local st = M.ST
@@ -3303,6 +3325,7 @@ function M.TELEM.checkRamAndFlush(now)
         st.auditInterval,st.cosInterval,st.facesInterval=nil,nil,nil
         st.growthAt,st.growthRuns,st.growthUntil=nil,0,nil
     end
+    M.TELEM.fastPressure(st,mb,now)
     pcall(M.HIST.sample,mb)
     if BUS.isReconnecting then return end
     if mb and mb >= M.CFG.RAM_CRITICAL_MB then
@@ -3322,7 +3345,7 @@ function M.TELEM.checkRamAndFlush(now)
     if mb and mb >= M.CFG.RAM_OOM_MB then
         st.oomStrikes = st.oomStrikes + 1
         if st.oomStrikes >= M.CFG.RAM_OOM_STRIKES then
-            M.U.sendWebhook("OOM Rejoin", "RAM hit " .. M.U.fmtRam(mb) .. " | " .. tostring(BUS.progSummary), { urgent = true })
+            pcall(M.U.sendWebhook,"OOM Rejoin", "RAM hit " .. M.U.fmtRam(mb) .. " | " .. tostring(BUS.progSummary), { urgent = true })
             M.RECON.trigger("OOM " .. M.U.fmtRam(mb), "normal")
             return
         end
@@ -3575,9 +3598,28 @@ function M.BOOT.renderPolicy(now)
     end
 end
 
+-- Prune detached bee decals even when recurring face scans are suspended.
+-- Never restore a texture to an instance whose texture has since changed.
+function M.VFX.pruneFaces(st,root)
+    local count=0
+    for d,id in pairs(st.faceIds) do
+        if d.Parent and root and d:IsDescendantOf(root) and d.Texture=="" then
+            count=count+1
+        else
+            st.faceIds[d]=nil
+            if d.Texture=="" then pcall(function() d.Texture=id end) end
+        end
+    end
+    st.faceCount=count
+    if count==0 then st.faceIds=nil end
+end
 function M.BOOT.visualTick(now)
     local st=M.ST
     local light=now<math.max(st.lightUntil or 0,st.growthUntil or 0)
+    if st.faceIds and now>=(st.facePruneAt or 0) then
+        st.facePruneAt=now+60+SLOT
+        pcall(M.VFX.pruneFaces,st,workspace:FindFirstChild("Bees"))
+    end
     if st.faceBatch and now>=st.faceBatch.deadline then st.faceBatch=nil st.nextFaces=now+30+SLOT end
     if M.COS then pcall(M.COS.tick,now) end
     local trimDue=M.CFG.EARLY_PARTICLES and st.nextTrim and now>=st.nextTrim
@@ -3665,12 +3707,17 @@ function M.BOOT.run()
     -- 2. Wait for client readiness (CoreStats + Character RootPart)
     M.UI.setStatusText("SYNC CLIENT...")
     local visualGate=os.clock()+8
+    local syncPreviewEnd
     local gateEnd = os.clock() + M.CFG.BOOT_TIMEOUT
     while os.clock() < gateEnd do
         if abortBoot() then return end
-        if M.ST.render3D==false and os.clock()>=visualGate then
+        if syncPreviewEnd and os.clock()>=syncPreviewEnd then
+            M.BOOT.resume2D()
+            syncPreviewEnd=nil
+        end
+        if M.ST.render3D==false and not M.ST.manual2DLocked and os.clock()>=visualGate then
             visualGate=math.huge
-            M.U.set3D(true)
+            if M.U.set3D(true) then syncPreviewEnd=os.clock()+5 end
         end
         if game.PlaceId ~= 0 and game.PlaceId ~= M.CFG.PLACE_ID then
             if M.ST.render3D==false then M.U.set3D(true) end
@@ -3710,7 +3757,14 @@ function M.BOOT.run()
     local bootDelay = SLOT * 4 + (math.floor(UID / 8) % 10) * 0.3
     if bootDelay > 0 then
         M.UI.setStatusText(string.format("STAGGER %ds...", math.ceil(bootDelay)))
-        task.wait(bootDelay)
+        -- Finish the face batch during the existing stagger, without a new worker.
+        local stopAt=os.clock()+bootDelay
+        while M.ST.faceBatch and os.clock()<stopAt and not BUS.isReconnecting do
+            task.wait(math.min(0.25,math.max(0,stopAt-os.clock())))
+            if abortBoot() then return end
+            pcall(M.VFX.faceTick,os.clock())
+        end
+        if os.clock()<stopAt then task.wait(stopAt-os.clock()) end
     end
     if abortBoot() then return end
     -- 4. Pre-boot one-shot Atlas JSON patch (Red Cannon ON; prog/progblender/rejoin OFF)
@@ -3771,16 +3825,17 @@ function M.BOOT.run()
     local failed, opened, sawShell = false, false, false
     task.spawn(function()
         if abortBoot() then return end
-        local ok = pcall(chunk)
+        local run=chunk
         chunk=nil
+        local ok = pcall(run)
         if not ok then
             failed = true
             warn("Atlas chunk raised a runtime error")
             if BUS.atlasReady and not BUS.isReconnecting then M.RECON.trigger("Atlas runtime","normal") end
         end
     end)
-    -- If the external UI does not finish in 12 seconds, restore rendering
-    -- for the remainder of boot. Never relaunch a partially loaded chunk.
+    -- Permit a single short render window for a stalled UI.
+    local uiPreviewEnd
     local retryVisualAt=os.clock()+12
     local uiLimit=bootStart+limit-M.CFG.SETTLE_AFTER_LOAD-1
     local deadline=math.min(uiLimit,os.clock()+60)
@@ -3789,9 +3844,13 @@ function M.BOOT.run()
         pcall(M.VFX.drainQueue,40)
         local ok, state = pcall(M.BOOT.checkAtlasState, beforeSnap)
         if ok and state == "full" then opened = true break end
-        if M.ST.render3D==false and os.clock()>=retryVisualAt then
+        if uiPreviewEnd and os.clock()>=uiPreviewEnd then
+            M.BOOT.resume2D()
+            uiPreviewEnd=nil
+        end
+        if M.ST.render3D==false and not M.ST.manual2DLocked and os.clock()>=retryVisualAt then
             retryVisualAt=math.huge
-            M.U.set3D(true)
+            if M.U.set3D(true) then uiPreviewEnd=os.clock()+5 end
         end
         if ok and state == "home_only" and not sawShell then
             sawShell, deadline = true, math.min(uiLimit,math.max(deadline,os.clock() + M.CFG.SIDEBAR_WAIT_SEC))
@@ -3809,6 +3868,7 @@ function M.BOOT.run()
         opened = ok and state == "full"
     end
     if abortBoot() then return end
+    beforeSnap=nil
     if failed or not opened then
         if candidate and candidate ~= M.U.readStr(M.CFG.CACHE_FILE) then
             M.U.writeStr(fallbackFlag, os.time())

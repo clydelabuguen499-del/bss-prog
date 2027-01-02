@@ -1,5 +1,5 @@
 --====================================================================
--- CUSTOM_PROG.lua v12.9.14 | Active gear only | Exact Blender deficits | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
+-- CUSTOM_PROG.lua v12.9.16 | Active gear only | Exact Blender deficits | TicketShop + Vicious Claimer + CVial | atlas_master | Basic-only Royal Jelly
 -- Only non-gifted Basic bees may be replaced, including full-hive Event egg placement.
 -- No movement, files, HTTP or FPS calls. Keep Atlas prog/progblender/autorejoin disabled.
 
@@ -330,12 +330,12 @@ P.GEAR_LADDER = {
     { phase = 4, name = "Crimson Guard",         cat = "Accessory", slot = "RightGuard", cost = 200000000,     minBees = 40,
       bypassOnLowStingers = true, reserveFromBees = 35,
       mats = { RedExtract = 100, Stinger = 100, Oil = 50, Glitter = 25 } },
-    { phase = 4, name = "Coconut Clogs",         cat = "Accessory", slot = "Boots",      cost = 10000000000,   minBees = 40, vial="Refreshing", vialCount=1,
-      isCocoGear = true, reserveFromBees = 40,
-      mats = { Coconut = 150, TropicalDrink = 50, Glue = 100, Oil = 100 } },
     { phase = 4, name = "Coconut Canister",      cat = "Container", slot = "Container",  cost = 25000000000,   minBees = 40, vial="Refreshing", vialCount=2,
       isCocoGear = true, reserveFromBees = 40,
       mats = { Coconut = 250, TropicalDrink = 150, RedExtract = 150, BlueExtract = 150 } },
+    { phase = 4, name = "Coconut Clogs",         cat = "Accessory", slot = "Boots",      cost = 10000000000,   minBees = 40, vial="Refreshing", vialCount=1,
+      isCocoGear = true, reserveFromBees = 40,
+      mats = { Coconut = 150, TropicalDrink = 50, Glue = 100, Oil = 100 } },
 
     -- Phase 5: Endgame
     { phase = 5, name = "The Supreme Saturator", cat = "Accessory", slot = "Sprinkler",  cost = 55555555555,   minBees = 45,
@@ -514,9 +514,17 @@ end
 function P.showHoney(value)
     local st=P.ST
     local label=st.honeyLabel
-    if not label or not label.Parent or st.hudCollapsed or st.drawnHoney==value then return end
-    label.Text=value and ("Honey  "..P.fullHoney(value)) or "Honey  --"
-    st.drawnHoney=value
+    if not label or not label.Parent or st.hudCollapsed then return end
+    local n=st.hudSlots
+    local price=n and n>=25 and n<50 and P.getSlotCost(n+1) or nil
+    if st.drawnHoney==value and st.drawnSlots==n and st.drawnPrice==price and st.drawnHold==st.slotHold then return end
+    local balance=value and P.fullHoney(value) or "--"
+    if price then
+        label.Text="Slot #"..(n+1)..(st.slotHold and " (wait)" or "").."  "..balance.." / "..P.fullHoney(price)
+    else
+        label.Text="Honey  "..balance..(n==50 and "  |  50 MAX" or "")
+    end
+    st.drawnHoney,st.drawnSlots,st.drawnPrice,st.drawnHold=value,n,price,st.slotHold
 end
 
 function P.initHUD()
@@ -629,7 +637,16 @@ function P.initHUD()
         honey.Name="HoneyBalance"
         honey.AnchorPoint=Vector2.new(1,0)
         honey.Position=UDim2.new(1,-74,0,P.CFG.HUD_Y_OFFSET-27)
-        honey.Size=UDim2.new(0,184,0,22)
+        honey.Size=UDim2.new(0.55,0,0,22)
+        local bounds=Instance.new("UISizeConstraint")
+        bounds.MaxSize=Vector2.new(350,22)
+        bounds.Parent=honey
+        honey.TextScaled=true
+        honey.TextWrapped=false
+        local fontLimit=Instance.new("UITextSizeConstraint")
+        fontLimit.MaxTextSize=14
+        fontLimit.MinTextSize=6
+        fontLimit.Parent=honey
         honey.BackgroundColor3=frame.BackgroundColor3
         honey.BorderSizePixel=0
         honey.TextColor3=badge.BackgroundColor3
@@ -1334,13 +1351,6 @@ function P.analyzeHive(stats)
 
     local quickFilled = 0
     local cells=cellsFolder:GetChildren()
-    for _, c0 in ipairs(cells) do
-        local ct0 = c0:FindFirstChild("CellType")
-        local s0 = ct0 and tostring(ct0.Value or "") or ""
-        if s0 ~= "" and s0 ~= "Empty" and s0 ~= "Locked" and s0 ~= "None" then quickFilled = quickFilled + 1 end
-    end
-
-    local serverMax = P.getServerMaxSlots(stats, quickFilled)
     local nowClk = os.clock()
     local info = {
         hive = hive, cellsFolder = cellsFolder, totalSlots = 25, filledBees = 0,
@@ -1366,6 +1376,7 @@ function P.analyzeHive(stats)
             local isLocked = (rawCt == "Locked" or rawCt == "None")
             local isFilled = (rawCt ~= "" and rawCt ~= "Empty" and not isLocked)
 
+            if isFilled then quickFilled=quickFilled+1 end
             if x and y then
                 local cKey = x .. "," .. y
                 if seenCells[cKey] or x%1~=0 or y%1~=0 or x<1 or x>5 or y<1 or y>10 then return nil end
@@ -1387,7 +1398,14 @@ function P.analyzeHive(stats)
                     local basic = P.basicType(rawCt) and P.basicStatsOK(sEntry)
                     if basic then beeName = "Basic" end
                     local gifted = basic and P.isBasicCellGifted(cKey, sEntry, cell, rawCt) or false
-                    local rec = { x = x, y = y, beeType = beeName, level = lvl, levelKnown = lvlKnown, gifted = gifted, cellObj = cell }
+                    -- Materialize only records used by a later decision.
+                    local cv=info.viciousCell
+                    local bestVic=beeName=="Vicious" and (not cv or (lvlKnown and not cv.levelKnown)
+                        or (lvlKnown and cv.levelKnown and lvl>info.viciousLevel))
+                    local lowest=lvlKnown and lvl<info.minBeeLevel
+                    local eligible=basic and not gifted and (P.ST.rjSkipCells[cKey] or 0)<=nowClk
+                    local rec
+                    if bestVic or lowest or eligible then rec={ x = x, y = y, beeType = beeName, level = lvl, levelKnown = lvlKnown, gifted = gifted, cellObj = cell } end
 
                     if P.SPEED_BEES[beeName] then info.speedBees = info.speedBees + 1 end
                     if beeName=="Basic" and (not basic or gifted) then
@@ -1395,7 +1413,7 @@ function P.analyzeHive(stats)
                     elseif basic and (P.ST.rjSkipCells[cKey] or 0)>nowClk then
                         info.coolingBasic=info.coolingBasic+1
                     end
-                    if basic and not gifted and (P.ST.rjSkipCells[cKey] or 0) <= nowClk then
+                    if eligible then
                         rec.basicVerified, rec.statsEntry = true, sEntry
                         info.ungiftedBasicCells[#info.ungiftedBasicCells + 1] = rec
                         if (P.ST.invalidEmptyCells[cKey] or 0) <= nowClk then
@@ -1404,12 +1422,11 @@ function P.analyzeHive(stats)
                     end
                     if beeName == "Vicious" then
                         info.hasVicious = true
-                        local cv = info.viciousCell
-                        if (not cv) or (lvlKnown and not cv.levelKnown) or (lvlKnown and cv.levelKnown and lvl > info.viciousLevel) then
+                        if bestVic then
                             info.viciousLevel, info.viciousCell = lvl, rec
                         end
                     end
-                    if lvlKnown and lvl < info.minBeeLevel then
+                    if lowest then
                         info.minBeeLevel, info.lowestCell = lvl, rec
                     end
                 elseif not isLocked then
@@ -1425,6 +1442,7 @@ function P.analyzeHive(stats)
         end
     end
 
+    local serverMax=P.getServerMaxSlots(stats,quickFilled)
     info.totalSlots = math.min(50, math.max(25, serverMax and math.max(info.filledBees, serverMax) or math.max(info.filledBees, visUnlocked)))
     -- Do not invent targets for locked, absent or partially replicated cells.
     local function byRowCol(a, b) return (a.y == b.y) and (a.x < b.x) or (a.y < b.y) end
@@ -1611,6 +1629,7 @@ function P.buyGearRemote(itemEvent, statsEvent, itemName, cat, slot, expectedCos
     if not P.ready() or P.isBlacklisted(itemName) or P.SKIP_GUARD[P.normStr(itemName)] or P.isBackedOff(itemName) or not P.actionReady() then
         return false
     end
+    if itemName=="Coconut Clogs" and not P.readOwned(stats,"Coconut Canister","Container") then return false end
     local recipe=P.stingerGear[P.normStr(itemName)]
     if recipe then
         if not info or not stats or type(stats.Eggs)~="table" then return false end
@@ -1785,6 +1804,9 @@ function P.buyHiveSlotRemote(itemEvent, statsEvent, currentSlots, reserve, snaps
         local price = P.getSlotCost(nextSlot)
         if (srvMax and srvMax > currentSlots) or (not srvMax and live and price>0 and beforeH-live>=price) then
             P.ST.dynamicSlotCost[nextSlot] = nil
+            P.ST.hudSlots=srvMax or nextSlot
+            P.ST.slotHold=true
+            pcall(P.showHoney,live)
             P.recordSuccess("HiveSlot")
             P.setHUD("Bought Hive Slot #" .. nextSlot, true)
             return true
@@ -2830,6 +2852,11 @@ function P.evaluateLadder(stats, eggs, hiveInfo, honey)
             if P.getItemCount(eggs,"SpiritPetal")<1 then hiveInfo.blendTarget=step; firstLabel="Spirit Petal 0/1"; break end
             if P.hasOwned(stats,step.name,step.slot) then firstLabel="Verify Petal Belt"; break end
         end
+        -- A bypassed or disabled Canister must never activate Clogs or their blender plan.
+        if step.name=="Coconut Clogs" and not P.hasOwned(stats,"Coconut Canister","Container") then
+            firstLabel=firstLabel or "Coconut Canister first"
+            break
+        end
         if step.isDiamondMask and not hasBubble then
             -- A missing prerequisite must not replace the current hive goal.
             if not firstLabel then firstLabel="Bubble Mask retry" end
@@ -3748,6 +3775,8 @@ task.spawn(function()
             if env.BSS_CUSTOM_PROG_GEN == MY_GEN then BUS.hiveBurstActive = false end
             P.clearCycle()
             P.ST.progress=nil
+            P.ST.hudSlots=nil
+            pcall(P.showHoney,P.readLocal("Honey"))
             P.ST.rjStatus="RJ | Paused"
             P.setHUD("Paused (Reconnecting)...", true)
             task.wait(3)
@@ -3778,7 +3807,7 @@ task.spawn(function()
                 end
 
                 local hiveInfo = P.analyzeHive(stats)
-                if not hiveInfo then P.ST.rjStatus="RJ | Waiting for hive" P.setHUD("Waiting for Hive..."); return end
+                if not hiveInfo then P.ST.hudSlots=nil P.ST.rjStatus="RJ | Waiting for hive" P.setHUD("Waiting for Hive..."); return end
 
                 local honey = P.readLocal("Honey")
                 if not honey then return end
@@ -3886,6 +3915,10 @@ task.spawn(function()
 
                 -- Arm only below a threshold locally and on the server. Never spin on stale stats.
                 local current = P.readLocal("Honey")
+                P.ST.hudSlots=not hiveInfo.guardCountIncomplete and hiveInfo.totalSlots or nil
+                P.ST.slotHold=not P.CFG.AUTO_HIVE_SLOTS or honeyLocked or buyStep~=nil
+                    or filledBees<hiveInfo.totalSlots or hiveInfo.totalSlots>=slotCap
+                    or (vicNeeds12 and hiveInfo.totalSlots>=40) or P.isBackedOff("HiveSlot") or false
                 pcall(P.showHoney,current)
                 if current then
                     P.watchHoney(P.ST.idleWakeHoney, current)
